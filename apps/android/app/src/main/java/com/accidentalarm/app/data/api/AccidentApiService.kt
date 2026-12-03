@@ -29,6 +29,41 @@ interface AccidentApiService {
         @Path("id") id: String,
         @Header("X-Guest-Token") guestToken: String?
     ): Response<ApiResponse<IncidentPublicResponse>>
+
+    /** Records a crash alert the user cancelled during the countdown. */
+    @POST("incidents/false-alarms")
+    suspend fun reportFalseAlarm(
+        @Body request: FalseAlarmRequest
+    ): Response<ApiResponse<IncidentCreationResult>>
+
+    // ── Account ──────────────────────────────────────────────────────────────
+
+    @POST("auth/register")
+    suspend fun register(@Body request: RegisterRequest): Response<ApiResponse<LoginResponse>>
+
+    @POST("auth/login")
+    suspend fun login(@Body request: LoginRequest): Response<ApiResponse<LoginResponse>>
+
+    @GET("auth/me")
+    suspend fun me(): Response<ApiResponse<UserProfile>>
+
+    @PATCH("me/profile")
+    suspend fun updateProfile(@Body request: UpdateProfileRequest): Response<ApiResponse<UserProfile>>
+
+    @GET("me/contacts")
+    suspend fun getContacts(): Response<ApiResponse<List<EmergencyContact>>>
+
+    @POST("me/contacts")
+    suspend fun addContact(@Body request: UpsertContactRequest): Response<ApiResponse<EmergencyContact>>
+
+    @PATCH("me/contacts/{id}")
+    suspend fun updateContact(
+        @Path("id") id: String,
+        @Body request: UpsertContactRequest
+    ): Response<ApiResponse<EmergencyContact>>
+
+    @DELETE("me/contacts/{id}")
+    suspend fun deleteContact(@Path("id") id: String): Response<Unit>
 }
 
 object ApiClient {
@@ -46,6 +81,10 @@ object ApiClient {
 
     private var retrofitInstance: Retrofit? = null
 
+    /** Supplies the signed-in user's JWT; set once from [com.accidentalarm.app.AccidentAlarmApp]. */
+    @Volatile
+    var tokenProvider: () -> String? = { null }
+
     val service: AccidentApiService
         get() {
             if (retrofitInstance == null) {
@@ -54,6 +93,15 @@ object ApiClient {
                 }
 
                 val okHttpClient = OkHttpClient.Builder()
+                    .addInterceptor { chain ->
+                        val token = tokenProvider()
+                        val request = if (token != null && chain.request().header("Authorization") == null) {
+                            chain.request().newBuilder().header("Authorization", "Bearer $token").build()
+                        } else {
+                            chain.request()
+                        }
+                        chain.proceed(request)
+                    }
                     .addInterceptor(logging)
                     .connectTimeout(15, TimeUnit.SECONDS)
                     .readTimeout(15, TimeUnit.SECONDS)

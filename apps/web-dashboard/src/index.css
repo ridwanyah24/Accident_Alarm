@@ -520,6 +520,37 @@ body {
 .status-ON_SCENE { background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid rgba(16, 185, 129, 0.4); }
 .status-RESOLVED { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.3); }
 .status-CLOSED { background: rgba(100, 116, 139, 0.2); color: #94a3b8; border: 1px solid rgba(100, 116, 139, 0.3); }
+.status-UNVERIFIED { background: rgba(249, 115, 22, 0.15); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.3); }
+.status-DUPLICATE { background: rgba(100, 116, 139, 0.15); color: #94a3b8; border: 1px dashed rgba(148, 163, 184, 0.4); }
+.status-CANCELLED { background: rgba(239, 68, 68, 0.12); color: #fca5a5; border: 1px solid rgba(239, 68, 68, 0.3); }
+.status-FALSE_ALARM { background: rgba(163, 163, 163, 0.12); color: #d4d4d4; border: 1px dashed rgba(163, 163, 163, 0.45); }
+
+.source-AUTO_DETECTED { background: rgba(249, 115, 22, 0.18); color: #fdba74; border: 1px solid rgba(249, 115, 22, 0.4); }
+.source-MANUAL { background: rgba(255, 255, 255, 0.05); color: var(--text-muted); border: 1px solid var(--border-subtle); }
+
+.sensor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.sensor-grid > div {
+  background: rgba(0, 0, 0, 0.2);
+  padding: 10px;
+  border-radius: 8px;
+}
+.sensor-grid .label { font-size: 0.72rem; color: var(--text-muted); text-transform: uppercase; }
+.sensor-grid .value { font-size: 1.2rem; font-weight: 800; }
+.contact-alert-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.85rem;
+}
+.contact-alert-row:last-child { border-bottom: none; }
 
 .severity-CRITICAL { background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.3); }
 .severity-SERIOUS { background: rgba(249, 115, 22, 0.2); color: #fb923c; border: 1px solid rgba(249, 115, 22, 0.3); }
@@ -1112,4 +1143,37 @@ body {
   .user-profile {
     justify-content: space-between;
   }
+}
+
+/* Inline form guidance and errors */
+.form-hint {
+  margin-top: 6px;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+}
+
+.form-error {
+  margin-top: 8px;
+  font-size: 0.82rem;
+  color: var(--emergency-red);
+}
+
+/* Shown when the incident queue cannot refresh, so stale data is never mistaken for live data */
+.sync-error-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+  padding: 10px 14px;
+  border: 1px solid var(--emergency-red);
+  border-radius: 8px;
+  background: var(--emergency-red-glow);
+  font-size: 0.85rem;
+}
+
+.sync-error-banner .btn {
+  margin-left: auto;
+  padding: 4px 10px;
+  font-size: 0.78rem;
 }

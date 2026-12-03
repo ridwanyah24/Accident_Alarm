@@ -17,11 +17,19 @@ import {
   mapInternalToPublicStatus,
   isValidLatitude,
   isValidLongitude,
-  VALID_STATUS_TRANSITIONS
+  VALID_STATUS_TRANSITIONS,
+  RESPONDER_SETTABLE_STATUSES,
+  ReportSource,
+  DetectionDataDto,
+  FalseAlarmRequest,
+  ContactAlertDto,
+  buildAccidentAlertMessage
 } from '@accident-alarm/api-contracts';
 import { getDbStore } from '../db';
+import { IncidentRecord } from '../db/store.interface';
 import { authService } from '../auth/auth.service';
 import { ValidationError, NotFoundError, ForbiddenError } from '../common/errors';
+import { Actor, canAccessIncident, isCoordinator, loadAccessibleIncident, responderScopeFor } from '../auth/access';
 
 export class IncidentsService {
   async createIncident(
@@ -64,6 +72,11 @@ export class IncidentsService {
       ]);
     }
 
+    const reportSource = data.reportSource ?? ReportSource.MANUAL;
+    if (reportSource === ReportSource.AUTO_DETECTED && !creatorUserId) {
+      throw new ValidationError('Automatically detected accident alerts require a signed-in account.');
+    }
+
     // 3. Generate Reference Code and Guest Access Token (if guest)
     const referenceCode = authService.generateReferenceCode();
     let guestAccessToken: string | undefined = undefined;
@@ -96,6 +109,8 @@ export class IncidentsService {
       locationSource: data.location.source,
       landmarkOrAddress: data.location.landmarkOrAddress || null,
       status: IncidentStatus.SUBMITTED,
+      reportSource,
+      detectionData: data.detectionData ? JSON.stringify(data.detectionData) : null,
       verificationState: VerificationState.PENDING,
       duplicateOfIncidentId: null,
       closedAt: null
@@ -107,19 +122,27 @@ export class IncidentsService {
       fromStatus: null,
       toStatus: IncidentStatus.SUBMITTED,
       actorUserId: creatorUserId || null,
-      note: creatorUserId ? 'Incident report submitted by authenticated user.' : 'Incident report submitted as guest reporter.',
+      note: reportSource === ReportSource.AUTO_DETECTED
+        ? 'Accident detected automatically by phone sensors; countdown expired without cancellation.'
+        : creatorUserId ? 'Incident report submitted by authenticated user.' : 'Incident report submitted as guest reporter.',
       metadata: JSON.stringify({
         source: data.location.source,
-        accuracy: data.location.accuracyMetres
+        accuracy: data.location.accuracyMetres,
+        reportSource
       })
     });
+
+    // 5b. Alert the reporter's emergency contacts for automatic detections
+    if (reportSource === ReportSource.AUTO_DETECTED && creatorUserId) {
+      await this.queueContactAlerts(incident, creatorUserId, data.detectionData ?? null);
+    }
 
     // 6. Record Notification Outbox Entry
     await store.createNotificationDelivery({
       incidentId: incident.id,
       recipientUserId: null,
       channel: NotificationChannel.IN_APP,
-      eventType: 'INCIDENT_SUBMITTED',
+      eventType: reportSource === ReportSource.AUTO_DETECTED ? 'ACCIDENT_AUTO_DETECTED' : 'INCIDENT_SUBMITTED',
       providerMessageId: null,
       status: DeliveryStatus.QUEUED,
       lastErrorCode: null
@@ -136,7 +159,8 @@ export class IncidentsService {
         referenceCode,
         category: data.category,
         severity: data.reporterSeverity,
-        source: data.location.source
+        source: data.location.source,
+        reportSource
       })
     });
 
@@ -150,11 +174,112 @@ export class IncidentsService {
     };
   }
 
+  /**
+   * Records an SMS alert for every opted-in emergency contact. When the phone already sent
+   * the SMS itself, the rows are stored as SENT for the record only; otherwise they are
+   * QUEUED for the notification worker to send through the configured SMS provider.
+   */
+  private async queueContactAlerts(incident: IncidentRecord, userId: string, detection: DetectionDataDto | null): Promise<void> {
+    const store = getDbStore();
+    const [user, contacts] = await Promise.all([store.findUserById(userId), store.listContactsByUser(userId)]);
+    const sentByDevice = detection?.deviceSmsSent === true;
+    const body = buildAccidentAlertMessage({
+      reporterName: user?.fullName,
+      occurredAt: (incident.occurredAtDevice ?? incident.receivedAt).toISOString(),
+      latitude: incident.latitude,
+      longitude: incident.longitude,
+      referenceCode: incident.referenceCode
+    });
+
+    for (const contact of contacts.filter(c => c.notifySms)) {
+      const delivery = await store.createNotificationDelivery({
+        incidentId: incident.id,
+        recipientUserId: null,
+        recipientContactId: contact.id,
+        recipientAddress: contact.phone,
+        messageBody: body,
+        channel: NotificationChannel.SMS,
+        eventType: sentByDevice ? 'ACCIDENT_ALERT_DEVICE_SMS' : 'ACCIDENT_ALERT',
+        providerMessageId: null,
+        status: sentByDevice ? DeliveryStatus.SENT : DeliveryStatus.QUEUED,
+        lastErrorCode: null
+      });
+      if (sentByDevice) {
+        await store.updateNotificationDelivery(delivery.id, { sentAt: new Date(), attemptCount: 1 });
+      }
+    }
+  }
+
+  /**
+   * Stores an alert the user cancelled during the countdown. Kept for evaluating and tuning
+   * the detection algorithm; nobody is notified.
+   */
+  async recordFalseAlarm(data: FalseAlarmRequest, userId: string): Promise<IncidentCreationResult> {
+    const store = getDbStore();
+    const loc = data.location;
+    if (loc && (!isValidLatitude(loc.latitude) || !isValidLongitude(loc.longitude))) {
+      throw new ValidationError('Invalid coordinates for false alarm record.');
+    }
+
+    const incident = await store.createIncident({
+      referenceCode: authService.generateReferenceCode(),
+      createdByUserId: userId,
+      guestAccessTokenHash: null,
+      idempotencyKey: null,
+      category: IncidentCategory.COLLISION,
+      reporterSeverity: ReporterSeverity.UNSURE,
+      operationalPriority: null,
+      description: 'Possible accident detected by phone sensors; cancelled by the user during the countdown.',
+      vehicleCount: null,
+      injuredPersonCount: null,
+      fireSuspected: null,
+      trappedPersonsSuspected: null,
+      roadBlockageSuspected: null,
+      occurredAtDevice: data.occurredAtDevice ? new Date(data.occurredAtDevice) : null,
+      latitude: loc?.latitude ?? 0,
+      longitude: loc?.longitude ?? 0,
+      locationAccuracyM: loc?.accuracyMetres ?? null,
+      locationSource: loc?.source ?? LocationSource.GPS,
+      landmarkOrAddress: loc ? loc.landmarkOrAddress ?? null : 'Location unavailable',
+      status: IncidentStatus.FALSE_ALARM,
+      reportSource: ReportSource.AUTO_DETECTED,
+      detectionData: data.detectionData ? JSON.stringify(data.detectionData) : null,
+      verificationState: VerificationState.FALSE_REPORT_SUSPECTED,
+      duplicateOfIncidentId: null,
+      closedAt: null
+    });
+
+    await store.createStatusEvent({
+      incidentId: incident.id,
+      fromStatus: null,
+      toStatus: IncidentStatus.FALSE_ALARM,
+      actorUserId: userId,
+      note: 'Cancelled by user during countdown. No alerts were sent.',
+      metadata: data.detectionData ? JSON.stringify(data.detectionData) : null
+    });
+
+    await store.createAuditLog({
+      actorUserId: userId,
+      action: 'FALSE_ALARM_RECORDED',
+      entityType: 'INCIDENT',
+      entityId: incident.id,
+      ipAddress: null,
+      metadata: JSON.stringify({ referenceCode: incident.referenceCode })
+    });
+
+    return {
+      id: incident.id,
+      referenceCode: incident.referenceCode,
+      status: incident.status,
+      receivedAt: incident.receivedAt.toISOString(),
+      message: 'False alarm recorded. No one was alerted.'
+    };
+  }
+
   async getPublicIncidentStatus(
     id: string,
     guestToken?: string | null,
-    requestingUserId?: string | null,
-    userRole?: UserRole
+    actor?: Actor | null
   ): Promise<IncidentPublicResponse> {
     const store = getDbStore();
     const incident = await store.findIncidentById(id);
@@ -165,11 +290,11 @@ export class IncidentsService {
 
     // Access control:
     // Authorized if:
-    // 1. Staff member (RESPONDER, DISPATCHER, ADMIN)
+    // 1. Dispatcher/admin, or a responder whose unit is assigned to the incident
     // 2. Incident created by requesting authenticated user
     // 3. Valid guest token matching hash
-    const isStaff = userRole && [UserRole.RESPONDER, UserRole.DISPATCHER, UserRole.ADMIN].includes(userRole);
-    const isOwner = requestingUserId && incident.createdByUserId === requestingUserId;
+    const isStaff = Boolean(actor && actor.role !== UserRole.REPORTER && await canAccessIncident(actor, incident.id));
+    const isOwner = Boolean(actor && incident.createdByUserId === actor.id);
     
     let isGuestTokenValid = false;
     if (guestToken && incident.guestAccessTokenHash) {
@@ -192,6 +317,7 @@ export class IncidentsService {
       reporterSeverity: incident.reporterSeverity,
       status: incident.status,
       statusDisplay: mapInternalToPublicStatus(incident.status),
+      reportSource: incident.reportSource ?? ReportSource.MANUAL,
       receivedAt: incident.receivedAt.toISOString(),
       location: {
         source: incident.locationSource,
@@ -205,7 +331,7 @@ export class IncidentsService {
 
   async listUserIncidents(userId: string): Promise<IncidentPublicResponse[]> {
     const store = getDbStore();
-    const { items } = await store.listIncidents();
+    const { items } = await store.listIncidents({ limit: 1000 });
     const userIncidents = items.filter(i => i.createdByUserId === userId);
 
     return Promise.all(
@@ -218,6 +344,7 @@ export class IncidentsService {
           reporterSeverity: incident.reporterSeverity,
           status: incident.status,
           statusDisplay: mapInternalToPublicStatus(incident.status),
+          reportSource: incident.reportSource ?? ReportSource.MANUAL,
           receivedAt: incident.receivedAt.toISOString(),
           location: {
             source: incident.locationSource,
@@ -233,14 +360,12 @@ export class IncidentsService {
 
   async getStaffIncidents(
     filters: IncidentFilterQuery,
-    userRole: UserRole,
-    userAgencyId?: string | null
+    actor: Actor
   ): Promise<{ items: IncidentStaffDetailResponse[]; total: number }> {
     const store = getDbStore();
 
-    // If responder, scope to their agency
-    const scopedAgencyId = userRole === UserRole.RESPONDER ? userAgencyId : null;
-    const { items, total } = await store.listIncidents(filters, scopedAgencyId);
+    // Responders only see incidents assigned to their agency or to them personally
+    const { items, total } = await store.listIncidents(filters, responderScopeFor(actor));
 
     const detailedItems = await Promise.all(
       items.map(async inc => this.buildStaffIncidentDetail(inc))
@@ -249,12 +374,8 @@ export class IncidentsService {
     return { items: detailedItems, total };
   }
 
-  async getStaffIncidentDetail(id: string): Promise<IncidentStaffDetailResponse> {
-    const store = getDbStore();
-    const incident = await store.findIncidentById(id);
-    if (!incident) {
-      throw new NotFoundError('Incident not found.');
-    }
+  async getStaffIncidentDetail(id: string, actor: Actor): Promise<IncidentStaffDetailResponse> {
+    const incident = await loadAccessibleIncident(actor, id);
     return this.buildStaffIncidentDetail(incident);
   }
 
@@ -317,13 +438,18 @@ export class IncidentsService {
     id: string,
     toStatus: IncidentStatus,
     note: string | undefined,
-    actorUserId: string,
-    actorRole: UserRole
+    actor: Actor
   ): Promise<IncidentStaffDetailResponse> {
     const store = getDbStore();
-    const incident = await store.findIncidentById(id);
-    if (!incident) {
-      throw new NotFoundError('Incident not found.');
+    const incident = await loadAccessibleIncident(actor, id);
+    const actorUserId = actor.id;
+    const actorRole = actor.role;
+
+    // Responders may only record field progress; lifecycle decisions belong to coordinators.
+    if (!isCoordinator(actorRole) && !RESPONDER_SETTABLE_STATUSES.includes(toStatus)) {
+      throw new ForbiddenError(
+        `Responders may only set: [${RESPONDER_SETTABLE_STATUSES.join(', ')}]. '${toStatus}' requires a dispatcher.`
+      );
     }
 
     // Validate Status Transition
@@ -385,13 +511,11 @@ export class IncidentsService {
   async addInternalNote(
     id: string,
     note: string,
-    actorUserId: string
+    actor: Actor
   ): Promise<IncidentStaffDetailResponse> {
     const store = getDbStore();
-    const incident = await store.findIncidentById(id);
-    if (!incident) {
-      throw new NotFoundError('Incident not found.');
-    }
+    const incident = await loadAccessibleIncident(actor, id);
+    const actorUserId = actor.id;
 
     await store.createStatusEvent({
       incidentId: id,
@@ -470,6 +594,29 @@ export class IncidentsService {
       reviewStatus: m.reviewStatus
     }));
 
+    let detectionData: DetectionDataDto | null = null;
+    if (incident.detectionData) {
+      try {
+        detectionData = JSON.parse(incident.detectionData);
+      } catch {
+        detectionData = null;
+      }
+    }
+
+    const reporter = incident.createdByUserId ? await store.findUserById(incident.createdByUserId) : null;
+    const deliveries = await store.listNotificationDeliveriesByIncident(incident.id);
+    const contactAlerts: ContactAlertDto[] = [];
+    for (const d of deliveries.filter(d => d.recipientContactId || d.recipientAddress)) {
+      const contact = d.recipientContactId ? await store.findContactById(d.recipientContactId) : null;
+      contactAlerts.push({
+        contactName: contact?.name ?? null,
+        phone: d.recipientAddress ?? contact?.phone ?? null,
+        sentBy: d.eventType === 'ACCIDENT_ALERT_DEVICE_SMS' ? 'DEVICE' : 'SERVER',
+        status: d.status,
+        createdAt: d.createdAt.toISOString()
+      });
+    }
+
     const internalNotes = statusEvents
       .filter(e => e.note && e.note.startsWith('INTERNAL NOTE:'))
       .map(e => e.note!.replace('INTERNAL NOTE: ', ''));
@@ -497,6 +644,11 @@ export class IncidentsService {
         landmarkOrAddress: incident.landmarkOrAddress
       },
       status: incident.status,
+      reportSource: incident.reportSource ?? ReportSource.MANUAL,
+      detectionData,
+      reporterName: reporter?.fullName ?? null,
+      reporterPhone: reporter?.phone ?? null,
+      contactAlerts,
       verificationState: incident.verificationState,
       duplicateOfIncidentId: incident.duplicateOfIncidentId,
       closedAt: incident.closedAt ? incident.closedAt.toISOString() : null,

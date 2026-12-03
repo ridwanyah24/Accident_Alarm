@@ -5,8 +5,8 @@ import {
   INotificationProvider,
   SimulatedInAppProvider,
   SimulatedFCMProvider,
-  SimulatedSMSProvider,
-  SimulatedEmailProvider
+  SimulatedEmailProvider,
+  createSmsProvider
 } from './providers/channel-adapters';
 
 export class NotificationWorker {
@@ -17,7 +17,7 @@ export class NotificationWorker {
   constructor() {
     this.registerProvider(new SimulatedInAppProvider());
     this.registerProvider(new SimulatedFCMProvider());
-    this.registerProvider(new SimulatedSMSProvider());
+    this.registerProvider(createSmsProvider());
     this.registerProvider(new SimulatedEmailProvider());
   }
 
@@ -60,19 +60,21 @@ export class NotificationWorker {
       try {
         const result = await provider.send({
           recipientId: delivery.recipientUserId,
+          toAddress: delivery.recipientAddress ?? null,
           incidentId: delivery.incidentId,
           eventType: delivery.eventType,
           title: `Emergency Alert: [${incidentRef}] ${delivery.eventType}`,
-          body: `An accident incident [${incidentRef}] has a status update or new assignment. Check the operations queue.`
+          body: delivery.messageBody || `An accident incident [${incidentRef}] has a status update or new assignment. Check the operations queue.`
         });
 
         if (result.success) {
+          const now = new Date();
           await store.updateNotificationDelivery(delivery.id, {
-            status: DeliveryStatus.DELIVERED,
+            status: result.acceptedOnly ? DeliveryStatus.SENT : DeliveryStatus.DELIVERED,
             attemptCount: attempt,
             providerMessageId: result.providerMessageId || null,
-            sentAt: new Date(),
-            deliveredAt: new Date(),
+            sentAt: now,
+            deliveredAt: result.acceptedOnly ? null : now,
             nextAttemptAt: null,
             lastErrorCode: null
           });

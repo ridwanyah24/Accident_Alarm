@@ -1,9 +1,10 @@
 import { Router, Request, Response, NextFunction } from 'express';
 import multer from 'multer';
-import { ApiResponse, IncidentMediaDto, UserRole } from '@accident-alarm/api-contracts';
+import { ApiResponse, IncidentMediaDto } from '@accident-alarm/api-contracts';
 import { uploadsService } from './uploads.service';
 import { optionalAuth } from '../auth/auth.middleware';
 import { ValidationError } from '../common/errors';
+import { actorFromRequest } from '../auth/access';
 
 const router = Router();
 const upload = multer({
@@ -20,8 +21,7 @@ router.post(
     try {
       const { id } = req.params;
       const guestToken = (req.headers['x-guest-token'] as string) || (req.query.guestToken as string) || null;
-      const uploaderUserId = req.user ? req.user.id : null;
-      const userRole = req.user ? (req.user.role as UserRole) : undefined;
+      const actor = req.user ? actorFromRequest(req) : null;
 
       if (!req.file) {
         throw new ValidationError('No image file was provided in the multipart request.', [
@@ -38,8 +38,7 @@ router.post(
           originalname: req.file.originalname
         },
         guestToken,
-        uploaderUserId,
-        userRole
+        actor
       );
 
       const response: ApiResponse<IncidentMediaDto> = {

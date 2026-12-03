@@ -21,7 +21,12 @@ import androidx.compose.ui.unit.sp
 import com.accidentalarm.app.R
 import com.accidentalarm.app.data.api.ApiClient
 import com.accidentalarm.app.data.local.LocalReportStorage
+import com.accidentalarm.app.data.local.SessionStorage
 import com.accidentalarm.app.data.local.SubmittedReportRecord
+import com.accidentalarm.app.data.model.IncidentPublicResponse
+import com.accidentalarm.app.data.model.IncidentStatus
+import com.accidentalarm.app.data.model.ReportSource
+import androidx.compose.ui.graphics.Color
 import com.accidentalarm.app.ui.theme.*
 import kotlinx.coroutines.launch
 
@@ -34,23 +39,36 @@ fun MyReportsScreen(
     val storage = remember { LocalReportStorage(context) }
     val coroutineScope = rememberCoroutineScope()
     var reports by remember { mutableStateOf(storage.getSubmittedReports()) }
-    var statuses by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var statuses by remember { mutableStateOf<Map<String, IncidentPublicResponse>>(emptyMap()) }
     var isRefreshing by remember { mutableStateOf(false) }
+    val signedIn = remember { SessionStorage(context).isSignedIn }
 
     val refreshStatuses = {
         isRefreshing = true
         coroutineScope.launch {
-            val statusMap = mutableMapOf<String, String>()
-            reports.forEach { report ->
+            val statusMap = mutableMapOf<String, IncidentPublicResponse>()
+            // Signed-in users: the server list also includes auto-detected alerts and false alarms.
+            if (signedIn) {
+                runCatching { ApiClient.service.getMyReports() }.getOrNull()
+                    ?.takeIf { it.isSuccessful }?.body()?.data
+                    ?.forEach { statusMap[it.id] = it }
+            }
+            reports.filter { it.id !in statusMap }.forEach { report ->
                 try {
                     val res = ApiClient.service.getIncidentStatus(report.id, report.guestAccessToken)
                     if (res.isSuccessful && res.body() != null) {
-                        statusMap[report.id] = res.body()!!.data.statusDisplay
+                        statusMap[report.id] = res.body()!!.data
                     }
                 } catch (e: Exception) {
                     // Fallback to initial status
                 }
             }
+            // Add server-side reports this device has no local record of.
+            val known = reports.map { it.id }.toSet()
+            val extra = statusMap.values.filter { it.id !in known }.map {
+                SubmittedReportRecord(it.id, it.referenceCode, null, it.category.name, it.receivedAt)
+            }
+            reports = (reports + extra).sortedByDescending { it.receivedAt }
             statuses = statusMap
             isRefreshing = false
         }
@@ -102,7 +120,10 @@ fun MyReportsScreen(
                     contentPadding = PaddingValues(vertical = 12.dp)
                 ) {
                     items(reports) { report ->
-                        val liveStatus = statuses[report.id] ?: "Report Received"
+                        val live = statuses[report.id]
+                        val liveStatus = live?.statusDisplay ?: "Report Received"
+                        val chipColor = statusColor(live?.status)
+                        val isAuto = live?.reportSource == ReportSource.AUTO_DETECTED || report.category == "FALSE_ALARM"
 
                         Card(
                             shape = RoundedCornerShape(12.dp),
@@ -123,9 +144,10 @@ fun MyReportsScreen(
                                         color = EmergencyCyan
                                     )
                                     Text(
-                                        text = report.category.replace("_", " "),
+                                        text = if (isAuto) "AUTO-DETECTED" else report.category.replace("_", " "),
                                         fontSize = 12.sp,
-                                        color = TextSecondary
+                                        fontWeight = if (isAuto) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isAuto) EmergencyOrange else TextSecondary
                                     )
                                 }
 
@@ -145,8 +167,8 @@ fun MyReportsScreen(
                                         onClick = {},
                                         label = { Text(liveStatus, fontWeight = FontWeight.Bold, fontSize = 12.sp) },
                                         colors = SuggestionChipDefaults.suggestionChipColors(
-                                            containerColor = EmergencyEmerald.copy(alpha = 0.15f),
-                                            labelColor = EmergencyEmerald
+                                            containerColor = chipColor.copy(alpha = 0.15f),
+                                            labelColor = chipColor
                                         ),
                                         border = null
                                     )
@@ -165,4 +187,19 @@ fun MyReportsScreen(
             }
         }
     }
+}
+
+/** Colour per incident status, matching the dashboard badges. */
+fun statusColor(status: IncidentStatus?): Color = when (status) {
+    null, IncidentStatus.SUBMITTED -> EmergencyCyan
+    IncidentStatus.UNDER_REVIEW -> EmergencyAmber
+    IncidentStatus.ACKNOWLEDGED -> Color(0xFFC084FC)
+    IncidentStatus.ASSIGNED -> AccentBlue
+    IncidentStatus.EN_ROUTE -> Color(0xFFFDE047)
+    IncidentStatus.ON_SCENE, IncidentStatus.RESOLVED -> EmergencyEmerald
+    IncidentStatus.CLOSED -> TextSecondary
+    IncidentStatus.UNVERIFIED -> EmergencyOrange
+    IncidentStatus.DUPLICATE -> TextMuted
+    IncidentStatus.CANCELLED -> EmergencyRed
+    IncidentStatus.FALSE_ALARM -> Color(0xFFA3A3A3)
 }

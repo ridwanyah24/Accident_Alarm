@@ -52,7 +52,24 @@ interface RateLimitRecord {
   resetAt: number;
 }
 
-export function createRateLimiter(options: { windowMs: number; max: number; message?: string }) {
+export function clientIp(req: Request): string {
+  // req.ip honours the app's 'trust proxy' setting, so behind Render/Vercel it is the
+  // real client address rather than the proxy's.
+  return req.ip || req.socket.remoteAddress || 'unknown';
+}
+
+/**
+ * In-memory fixed-window limiter. State is per process: on multi-instance or serverless
+ * hosting each instance counts separately, so treat it as a best-effort abuse guard.
+ */
+export function createRateLimiter(options: {
+  windowMs: number;
+  max: number;
+  message?: string;
+  /** Bucket key for the request; defaults to the client IP. */
+  keyGenerator?: (req: Request) => string;
+}) {
+  const keyFor = options.keyGenerator ?? clientIp;
   const store = new Map<string, RateLimitRecord>();
 
   // Cleanup expired buckets every 5 minutes.
@@ -65,16 +82,16 @@ export function createRateLimiter(options: { windowMs: number; max: number; mess
           store.delete(key);
         }
       }
-    }, 300000);
+    }, 300000).unref();
   }
 
   return (req: Request, res: Response, next: NextFunction): void => {
-    const clientIp = req.ip || req.socket.remoteAddress || 'unknown';
+    const key = keyFor(req);
     const now = Date.now();
-    const record = store.get(clientIp);
+    const record = store.get(key);
 
     if (!record || now > record.resetAt) {
-      store.set(clientIp, {
+      store.set(key, {
         count: 1,
         resetAt: now + options.windowMs
       });

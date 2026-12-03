@@ -3,6 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import { config } from './config';
 import { requestIdMiddleware, createRateLimiter } from './common/middleware';
+import { peekTokenUserId } from './auth/auth.middleware';
 import { errorHandler } from './common/errors';
 import { healthRouter } from './health/health.controller';
 import { publicConfigRouter } from './config/public-config.controller';
@@ -11,6 +12,7 @@ import { incidentsRouter, staffIncidentsRouter } from './incidents/incidents.con
 import { assignmentsRouter } from './assignments/assignments.controller';
 import { uploadsRouter } from './uploads/uploads.controller';
 import { adminRouter } from './admin/admin.controller';
+import { meRouter } from './contacts/contacts.controller';
 import { getDbStore, provisionInitialAdmin } from './db';
 
 let productionInitialization: Promise<void> | undefined;
@@ -40,6 +42,10 @@ async function initializeProduction(): Promise<void> {
 
 export function createApp(): Express {
   const app = express();
+
+  // Behind Render/Vercel the socket address is the proxy's; without this every client would
+  // share one rate-limit bucket.
+  app.set('trust proxy', config.trustProxy);
 
   // 1. Security Headers & CORS
   app.use(helmet({
@@ -72,10 +78,24 @@ export function createApp(): Express {
       });
     });
   }
-  app.use(createRateLimiter({
+  // Signed-in staff get a per-account budget sized for dashboard polling; everyone else
+  // shares the stricter per-IP public budget.
+  const publicRateLimiter = createRateLimiter({
     windowMs: config.rateLimit.windowMs,
     max: config.rateLimit.maxGeneral
-  }));
+  });
+  const staffRateLimiter = createRateLimiter({
+    windowMs: config.rateLimit.windowMs,
+    max: config.rateLimit.maxStaff,
+    keyGenerator: req => `user:${peekTokenUserId(req)}`
+  });
+  app.use((req, res, next) => {
+    if (peekTokenUserId(req)) {
+      staffRateLimiter(req, res, next);
+    } else {
+      publicRateLimiter(req, res, next);
+    }
+  });
 
   // 4. Mount API Routes (supports standard /api/v1, /api, and root-level aliases)
   app.use(['/health'], healthRouter);
@@ -86,6 +106,7 @@ export function createApp(): Express {
   app.use(['/api/v1/staff', '/api/staff', '/staff'], assignmentsRouter);
   app.use(['/api/v1/staff', '/api/staff', '/staff'], adminRouter);
   app.use(['/api/v1/admin', '/api/admin', '/admin'], adminRouter);
+  app.use(['/api/v1/me', '/api/me', '/me'], meRouter);
   app.use(['/api/v1/uploads', '/api/uploads', '/api', '/uploads'], uploadsRouter);
 
   // 5. Catch-all 404 Route

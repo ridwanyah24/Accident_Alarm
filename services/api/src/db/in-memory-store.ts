@@ -12,6 +12,7 @@ import {
   AssignmentStatus,
   NotificationChannel,
   DeliveryStatus,
+  ReportSource,
   IncidentFilterQuery
 } from '@accident-alarm/api-contracts';
 import {
@@ -23,8 +24,11 @@ import {
   AssignmentRecord,
   IncidentStatusEventRecord,
   NotificationDeliveryRecord,
-  AuditLogRecord
+  AuditLogRecord,
+  EmergencyContactRecord,
+  ResponderScope
 } from './store.interface';
+import { assignmentGrantsResponderAccess } from './responder-scope';
 
 export class InMemoryStore implements IDatabaseStore {
   private users: Map<string, UserRecord> = new Map();
@@ -35,6 +39,7 @@ export class InMemoryStore implements IDatabaseStore {
   private media: Map<string, IncidentMediaRecord> = new Map();
   private notifications: Map<string, NotificationDeliveryRecord> = new Map();
   private auditLogs: Map<string, AuditLogRecord> = new Map();
+  private contacts: Map<string, EmergencyContactRecord> = new Map();
 
   async findUserById(id: string): Promise<UserRecord | null> {
     return this.users.get(id) || null;
@@ -50,7 +55,7 @@ export class InMemoryStore implements IDatabaseStore {
     return null;
   }
 
-  async createUser(data: Omit<UserRecord, 'id' | 'createdAt' | 'updatedAt' | 'lastLoginAt'>): Promise<UserRecord> {
+  async createUser(data: Omit<UserRecord, 'id' | 'createdAt' | 'updatedAt' | 'lastLoginAt' | 'tokenVersion'>): Promise<UserRecord> {
     const now = new Date();
     const id = uuidv4();
     const user: UserRecord = {
@@ -58,7 +63,8 @@ export class InMemoryStore implements IDatabaseStore {
       id,
       createdAt: now,
       updatedAt: now,
-      lastLoginAt: null
+      lastLoginAt: null,
+      tokenVersion: 0
     };
     this.users.set(id, user);
     return user;
@@ -76,6 +82,14 @@ export class InMemoryStore implements IDatabaseStore {
     };
     this.users.set(id, updated);
     return updated;
+  }
+
+  async revokeUserSessions(id: string): Promise<UserRecord> {
+    const existing = this.users.get(id);
+    if (!existing) {
+      throw new Error(`User ${id} not found`);
+    }
+    return this.updateUser(id, { tokenVersion: existing.tokenVersion + 1 });
   }
 
   async listUsers(role?: UserRole): Promise<UserRecord[]> {
@@ -103,6 +117,16 @@ export class InMemoryStore implements IDatabaseStore {
     };
     this.agencies.set(id, agency);
     return agency;
+  }
+
+  async updateAgency(id: string, updates: Partial<Omit<AgencyRecord, 'id' | 'createdAt' | 'updatedAt'>>): Promise<AgencyRecord> {
+    const existing = this.agencies.get(id);
+    if (!existing) {
+      throw new Error(`Agency ${id} not found`);
+    }
+    const updated: AgencyRecord = { ...existing, ...updates, updatedAt: new Date() };
+    this.agencies.set(id, updated);
+    return updated;
   }
 
   async findIncidentById(id: string): Promise<IncidentRecord | null> {
@@ -133,6 +157,8 @@ export class InMemoryStore implements IDatabaseStore {
     const now = new Date();
     const incident: IncidentRecord = {
       ...data,
+      reportSource: data.reportSource ?? ReportSource.MANUAL,
+      detectionData: data.detectionData ?? null,
       id,
       receivedAt: now,
       createdAt: now,
@@ -158,15 +184,14 @@ export class InMemoryStore implements IDatabaseStore {
 
   async listIncidents(
     filters: IncidentFilterQuery = {},
-    scopedAgencyId?: string | null
+    responderScope?: ResponderScope | null
   ): Promise<{ items: IncidentRecord[]; total: number }> {
     let list = Array.from(this.incidents.values());
 
-    // Agency scoping: If user is restricted to a specific agency, filter by active assignments
-    if (scopedAgencyId) {
+    if (responderScope) {
       const allowedIncidentIds = new Set(
         Array.from(this.assignments.values())
-          .filter(a => a.agencyId === scopedAgencyId)
+          .filter(a => assignmentGrantsResponderAccess(a, responderScope))
           .map(a => a.incidentId)
       );
       list = list.filter(inc => allowedIncidentIds.has(inc.id));
@@ -186,6 +211,9 @@ export class InMemoryStore implements IDatabaseStore {
     }
     if (filters.verificationState) {
       list = list.filter(i => i.verificationState === filters.verificationState);
+    }
+    if (filters.reportSource) {
+      list = list.filter(i => i.reportSource === filters.reportSource);
     }
     if (filters.unassignedOnly) {
       const assignedIncidentIds = new Set(
@@ -301,6 +329,9 @@ export class InMemoryStore implements IDatabaseStore {
     const id = uuidv4();
     const now = new Date();
     const record: NotificationDeliveryRecord = {
+      recipientContactId: null,
+      recipientAddress: null,
+      messageBody: null,
       ...data,
       id,
       attemptCount: 0,
@@ -344,6 +375,54 @@ export class InMemoryStore implements IDatabaseStore {
       .slice(0, limit);
   }
 
+  async listNotificationDeliveriesByIncident(incidentId: string): Promise<NotificationDeliveryRecord[]> {
+    return Array.from(this.notifications.values())
+      .filter(n => n.incidentId === incidentId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  }
+
+  async listContactsByUser(userId: string): Promise<EmergencyContactRecord[]> {
+    return Array.from(this.contacts.values())
+      .filter(c => c.userId === userId)
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
+  }
+
+  async findContactById(id: string): Promise<EmergencyContactRecord | null> {
+    return this.contacts.get(id) || null;
+  }
+
+  async createContact(data: Omit<EmergencyContactRecord, 'id' | 'createdAt' | 'updatedAt'>): Promise<EmergencyContactRecord> {
+    const now = new Date();
+    const record: EmergencyContactRecord = { ...data, id: uuidv4(), createdAt: now, updatedAt: now };
+    this.contacts.set(record.id, record);
+    return record;
+  }
+
+  async updateContact(id: string, updates: Partial<Omit<EmergencyContactRecord, 'id' | 'userId' | 'createdAt' | 'updatedAt'>>): Promise<EmergencyContactRecord> {
+    const existing = this.contacts.get(id);
+    if (!existing) {
+      throw new Error(`EmergencyContact ${id} not found`);
+    }
+    const updated: EmergencyContactRecord = { ...existing, ...updates, updatedAt: new Date() };
+    this.contacts.set(id, updated);
+    return updated;
+  }
+
+  async deleteContact(id: string): Promise<void> {
+    this.contacts.delete(id);
+    for (const n of this.notifications.values()) {
+      if (n.recipientContactId === id) n.recipientContactId = null;
+    }
+  }
+
+  async countIncidentsByUser(userId: string): Promise<number> {
+    let count = 0;
+    for (const i of this.incidents.values()) {
+      if (i.createdByUserId === userId) count++;
+    }
+    return count;
+  }
+
   async createAuditLog(data: Omit<AuditLogRecord, 'id' | 'createdAt'>): Promise<AuditLogRecord> {
     const id = uuidv4();
     const now = new Date();
@@ -375,5 +454,6 @@ export class InMemoryStore implements IDatabaseStore {
     this.media.clear();
     this.notifications.clear();
     this.auditLogs.clear();
+    this.contacts.clear();
   }
 }

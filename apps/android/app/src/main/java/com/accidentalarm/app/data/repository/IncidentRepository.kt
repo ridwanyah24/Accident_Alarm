@@ -31,9 +31,9 @@ class IncidentRepository(
      * server-side (PRD API-01).
      */
     suspend fun submitIncident(
-        request: CreateIncidentRequest
+        request: CreateIncidentRequest,
+        idempotencyKey: String = java.util.UUID.randomUUID().toString()
     ): Result<IncidentCreationResult> = runCatching {
-        val idempotencyKey = java.util.UUID.randomUUID().toString()
         val response = api.submitIncident(idempotencyKey, request)
         if (response.isSuccessful && response.body() != null) {
             val result = response.body()!!.data
@@ -49,10 +49,24 @@ class IncidentRepository(
             )
             result
         } else {
-            val code = response.code()
-            val errorBody = response.errorBody()?.string() ?: "Unknown error"
-            throw ApiException(code, errorBody)
+            throw ApiException(response.code(), errorMessage(response))
         }
+    }
+
+    /** Records a crash alert the user cancelled during the countdown. */
+    suspend fun reportFalseAlarm(request: FalseAlarmRequest): Result<IncidentCreationResult> = runCatching {
+        val response = api.reportFalseAlarm(request)
+        val result = response.unwrap()
+        storage.saveSubmittedReport(
+            SubmittedReportRecord(
+                id               = result.id,
+                referenceCode    = result.referenceCode,
+                guestAccessToken = null,
+                category         = "FALSE_ALARM",
+                receivedAt       = result.receivedAt
+            )
+        )
+        result
     }
 
     /**

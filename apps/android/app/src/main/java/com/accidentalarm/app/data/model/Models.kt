@@ -35,8 +35,78 @@ enum class IncidentStatus {
     @SerializedName("CLOSED") CLOSED,
     @SerializedName("UNVERIFIED") UNVERIFIED,
     @SerializedName("DUPLICATE") DUPLICATE,
-    @SerializedName("CANCELLED") CANCELLED
+    @SerializedName("CANCELLED") CANCELLED,
+    @SerializedName("FALSE_ALARM") FALSE_ALARM
 }
+
+enum class ReportSource {
+    @SerializedName("MANUAL") MANUAL,
+    @SerializedName("AUTO_DETECTED") AUTO_DETECTED
+}
+
+/** Sensor readings captured when the phone detected a possible crash. */
+data class DetectionData(
+    @SerializedName("peakG") val peakG: Double? = null,
+    @SerializedName("peakRotationRadS") val peakRotationRadS: Double? = null,
+    @SerializedName("speedBeforeKmh") val speedBeforeKmh: Double? = null,
+    @SerializedName("speedAfterKmh") val speedAfterKmh: Double? = null,
+    @SerializedName("countdownSeconds") val countdownSeconds: Int? = null,
+    @SerializedName("triggerReason") val triggerReason: String? = null,
+    @SerializedName("deviceSmsSent") val deviceSmsSent: Boolean? = null
+)
+
+data class FalseAlarmRequest(
+    @SerializedName("occurredAtDevice") val occurredAtDevice: String? = null,
+    @SerializedName("location") val location: IncidentLocationDto? = null,
+    @SerializedName("detectionData") val detectionData: DetectionData? = null
+)
+
+// ── Accounts & emergency contacts ────────────────────────────────────────────
+
+data class RegisterRequest(
+    @SerializedName("fullName") val fullName: String,
+    @SerializedName("email") val email: String,
+    @SerializedName("phone") val phone: String,
+    @SerializedName("password") val password: String
+)
+
+data class LoginRequest(
+    @SerializedName("email") val email: String,
+    @SerializedName("password") val password: String
+)
+
+data class UserProfile(
+    @SerializedName("id") val id: String,
+    @SerializedName("fullName") val fullName: String,
+    @SerializedName("email") val email: String,
+    @SerializedName("phone") val phone: String? = null,
+    @SerializedName("role") val role: String
+)
+
+data class LoginResponse(
+    @SerializedName("token") val token: String,
+    @SerializedName("user") val user: UserProfile
+)
+
+data class UpdateProfileRequest(
+    @SerializedName("fullName") val fullName: String? = null,
+    @SerializedName("phone") val phone: String? = null
+)
+
+data class EmergencyContact(
+    @SerializedName("id") val id: String,
+    @SerializedName("name") val name: String,
+    @SerializedName("phone") val phone: String,
+    @SerializedName("relationship") val relationship: String? = null,
+    @SerializedName("notifySms") val notifySms: Boolean = true
+)
+
+data class UpsertContactRequest(
+    @SerializedName("name") val name: String,
+    @SerializedName("phone") val phone: String,
+    @SerializedName("relationship") val relationship: String? = null,
+    @SerializedName("notifySms") val notifySms: Boolean = true
+)
 
 data class IncidentLocationDto(
     @SerializedName("latitude") val latitude: Double,
@@ -57,7 +127,9 @@ data class CreateIncidentRequest(
     @SerializedName("roadBlockageSuspected") val roadBlockageSuspected: Boolean? = null,
     @SerializedName("occurredAtDevice") val occurredAtDevice: String? = null,
     @SerializedName("location") val location: IncidentLocationDto,
-    @SerializedName("contactMethod") val contactMethod: String? = null
+    @SerializedName("contactMethod") val contactMethod: String? = null,
+    @SerializedName("reportSource") val reportSource: ReportSource? = null,
+    @SerializedName("detectionData") val detectionData: DetectionData? = null
 )
 
 data class IncidentCreationResult(
@@ -76,6 +148,7 @@ data class IncidentPublicResponse(
     @SerializedName("reporterSeverity") val reporterSeverity: ReporterSeverity,
     @SerializedName("status") val status: IncidentStatus,
     @SerializedName("statusDisplay") val statusDisplay: String,
+    @SerializedName("reportSource") val reportSource: ReportSource? = null,
     @SerializedName("receivedAt") val receivedAt: String,
     @SerializedName("location") val location: PublicLocationSummary,
     @SerializedName("hasMedia") val hasMedia: Boolean

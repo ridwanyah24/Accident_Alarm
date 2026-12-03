@@ -13,6 +13,8 @@ interface IncidentQueueProps {
   onSeverityFilterChange: (val: string) => void;
   verificationFilter: string;
   onVerificationFilterChange: (val: string) => void;
+  sourceFilter: string;
+  onSourceFilterChange: (val: string) => void;
 }
 
 export const IncidentQueue: React.FC<IncidentQueueProps> = ({
@@ -26,12 +28,15 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
   severityFilter,
   onSeverityFilterChange,
   verificationFilter,
-  onVerificationFilterChange
+  onVerificationFilterChange,
+  sourceFilter,
+  onSourceFilterChange
 }) => {
   const filtered = incidents.filter(inc => {
     if (statusFilter && inc.status !== statusFilter) return false;
     if (severityFilter && inc.reporterSeverity !== severityFilter) return false;
     if (verificationFilter && inc.verificationState !== verificationFilter) return false;
+    if (sourceFilter && inc.reportSource !== sourceFilter) return false;
     if (searchTerm) {
       const q = searchTerm.toLowerCase();
       const matchRef = inc.referenceCode.toLowerCase().includes(q);
@@ -93,6 +98,17 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
             <option key={v} value={v}>{v}</option>
           ))}
         </select>
+
+        <select
+          className="filter-select"
+          value={sourceFilter}
+          onChange={e => onSourceFilterChange(e.target.value)}
+          aria-label="Report source"
+        >
+          <option value="">All Sources</option>
+          <option value={ApiContracts.ReportSource.AUTO_DETECTED}>Auto-detected (sensors)</option>
+          <option value={ApiContracts.ReportSource.MANUAL}>Manual report</option>
+        </select>
       </div>
 
       {/* Incident List */}
@@ -120,7 +136,7 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
                 <div className="card-top">
                   <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
                     <span className="ref-code">{inc.referenceCode}</span>
-                    {inc.verificationState === ApiContracts.VerificationState.PENDING && (
+                    {inc.verificationState === ApiContracts.VerificationState.PENDING && inc.status !== ApiContracts.IncidentStatus.FALSE_ALARM && (
                       <span
                         style={{
                           background: 'rgba(245, 158, 11, 0.2)',
@@ -145,6 +161,11 @@ export const IncidentQueue: React.FC<IncidentQueueProps> = ({
                   <span className={`status-badge severity-${inc.reporterSeverity}`}>
                     {inc.reporterSeverity}
                   </span>
+                  {inc.reportSource === ApiContracts.ReportSource.AUTO_DETECTED && (
+                    <span className="status-badge source-AUTO_DETECTED" title="Detected automatically by phone sensors">
+                      Auto-detected
+                    </span>
+                  )}
                   <span
                     style={{
                       fontSize: '0.68rem',

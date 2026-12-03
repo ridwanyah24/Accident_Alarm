@@ -5,15 +5,31 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
-    <!-- Foreground One-Time Location Capture Only (NO background tracking per PRD NFR-04) -->
+    <!-- Location: one-time capture for manual reports, and continuous updates ONLY while the
+         user-started Driving mode foreground service is running with its visible notification.
+         No background location permission is requested (PRD NFR-04). -->
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+
+    <!-- Crash detection (Driving mode) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.USE_FULL_SCREEN_INTENT" />
+    <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Texts emergency contacts directly from the phone, so alerts work without mobile data -->
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-feature android:name="android.hardware.telephony" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.accelerometer" android:required="false" />
+    <uses-feature android:name="android.hardware.sensor.gyroscope" android:required="false" />
 
     <!-- Optional Camera/Media Permissions with safety warnings -->
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 
     <application
+        android:name=".AccidentAlarmApp"
         android:allowBackup="false"
         android:usesCleartextTraffic="${usesCleartextTraffic}"
         android:icon="@android:drawable/ic_dialog_alert"
@@ -32,6 +48,25 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".detection.CrashAlertActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTask"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:taskAffinity="com.accidentalarm.app.alert"
+            android:theme="@style/Theme.AccidentAlarm" />
+
+        <service
+            android:name=".detection.CrashDetectionService"
+            android:exported="false"
+            android:foregroundServiceType="location" />
+
+        <receiver
+            android:name=".detection.AlertActionReceiver"
+            android:exported="false" />
     </application>
 
 </manifest>

@@ -4,8 +4,28 @@ import path from 'path';
 // Load .env if present
 dotenv.config({ path: path.resolve(process.cwd(), '.env') });
 
+/**
+ * Express 'trust proxy' setting. Behind Render/Vercel the client IP is only available from
+ * X-Forwarded-For, so production trusts one proxy hop by default. Override with TRUST_PROXY
+ * (a hop count, 'true', or 'false') if the deployment has a different number of proxies.
+ */
+function parseTrustProxy(raw: string | undefined, nodeEnv: string): boolean | number {
+  if (raw === undefined || raw.trim() === '') return nodeEnv === 'production' ? 1 : false;
+  const value = raw.trim().toLowerCase();
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  const hops = parseInt(value, 10);
+  if (Number.isNaN(hops) || hops < 0) {
+    throw new Error(`TRUST_PROXY must be a non-negative integer, 'true', or 'false'. Received: ${raw}`);
+  }
+  return hops;
+}
+
+const nodeEnv = process.env.NODE_ENV || 'development';
+
 export interface AppConfig {
   nodeEnv: string;
+  trustProxy: boolean | number;
   port: number;
   host: string;
   databaseUrl: string;
@@ -30,12 +50,16 @@ export interface AppConfig {
     windowMs: number;
     maxGeneral: number;
     maxIncidentSubmit: number;
+    /** Per-account budget for authenticated staff (dashboard polling + actions). */
+    maxStaff: number;
+    /** Login attempts per IP per window. */
     maxAuth: number;
   };
 }
 
 export const config: AppConfig = {
-  nodeEnv: process.env.NODE_ENV || 'development',
+  nodeEnv,
+  trustProxy: parseTrustProxy(process.env.TRUST_PROXY, nodeEnv),
   port: parseInt(process.env.PORT || '4000', 10),
   host: process.env.HOST || '0.0.0.0',
   databaseUrl: process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/accident_alarm?schema=public',
@@ -61,6 +85,7 @@ export const config: AppConfig = {
     windowMs: parseInt(process.env.RATE_LIMIT_WINDOW_MS || '900000', 10), // 15 mins
     maxGeneral: parseInt(process.env.RATE_LIMIT_MAX_REQUESTS || '100', 10),
     maxIncidentSubmit: parseInt(process.env.INCIDENT_RATE_LIMIT_MAX || '10', 10),
-    maxAuth: 15
+    maxStaff: parseInt(process.env.STAFF_RATE_LIMIT_MAX || '1500', 10),
+    maxAuth: parseInt(process.env.AUTH_RATE_LIMIT_MAX || '15', 10)
   }
 };

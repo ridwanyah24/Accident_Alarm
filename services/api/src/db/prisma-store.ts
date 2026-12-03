@@ -14,8 +14,11 @@ import {
   AssignmentRecord,
   IncidentStatusEventRecord,
   NotificationDeliveryRecord,
-  AuditLogRecord
+  AuditLogRecord,
+  EmergencyContactRecord,
+  ResponderScope
 } from './store.interface';
+import { RESPONDER_VISIBLE_ASSIGNMENT_STATUSES } from './responder-scope';
 
 const prisma = new PrismaClient();
 
@@ -28,13 +31,17 @@ export class PrismaStore implements IDatabaseStore {
     return await prisma.user.findUnique({ where: { email: email.toLowerCase().trim() } }) as unknown as UserRecord | null;
   }
 
-  async createUser(data: Omit<UserRecord, 'id' | 'createdAt' | 'updatedAt' | 'lastLoginAt'>): Promise<UserRecord> {
+  async createUser(data: Omit<UserRecord, 'id' | 'createdAt' | 'updatedAt' | 'lastLoginAt' | 'tokenVersion'>): Promise<UserRecord> {
     return await prisma.user.create({ data }) as unknown as UserRecord;
   }
 
   async updateUser(id: string, updates: Partial<UserRecord>): Promise<UserRecord> {
     const { id: _id, createdAt: _createdAt, ...data } = updates;
     return await prisma.user.update({ where: { id }, data }) as unknown as UserRecord;
+  }
+
+  async revokeUserSessions(id: string): Promise<UserRecord> {
+    return await prisma.user.update({ where: { id }, data: { tokenVersion: { increment: 1 } } }) as unknown as UserRecord;
   }
 
   async listUsers(role?: UserRole): Promise<UserRecord[]> {
@@ -51,6 +58,10 @@ export class PrismaStore implements IDatabaseStore {
 
   async createAgency(data: Omit<AgencyRecord, 'id' | 'createdAt' | 'updatedAt'>): Promise<AgencyRecord> {
     return await prisma.agency.create({ data }) as unknown as AgencyRecord;
+  }
+
+  async updateAgency(id: string, updates: Partial<Omit<AgencyRecord, 'id' | 'createdAt' | 'updatedAt'>>): Promise<AgencyRecord> {
+    return await prisma.agency.update({ where: { id }, data: updates }) as unknown as AgencyRecord;
   }
 
   async findIncidentById(id: string): Promise<IncidentRecord | null> {
@@ -74,24 +85,44 @@ export class PrismaStore implements IDatabaseStore {
     return await prisma.incident.update({ where: { id }, data }) as unknown as IncidentRecord;
   }
 
-  async listIncidents(filters: IncidentFilterQuery = {}, scopedAgencyId?: string | null): Promise<{ items: IncidentRecord[]; total: number }> {
-    const where = {
-      ...(filters.status ? { status: filters.status as never } : {}),
-      ...(filters.severity ? { reporterSeverity: filters.severity as never } : {}),
-      ...(filters.priority ? { operationalPriority: filters.priority as never } : {}),
-      ...(filters.category ? { category: filters.category as never } : {}),
-      ...(filters.verificationState ? { verificationState: filters.verificationState as never } : {}),
-      ...(filters.search ? {
+  async listIncidents(filters: IncidentFilterQuery = {}, responderScope?: ResponderScope | null): Promise<{ items: IncidentRecord[]; total: number }> {
+    // Each condition goes into AND so filters that touch the same relation (assignments)
+    // combine instead of overwriting one another.
+    const and: Record<string, unknown>[] = [];
+    if (filters.status) and.push({ status: filters.status as never });
+    if (filters.severity) and.push({ reporterSeverity: filters.severity as never });
+    if (filters.priority) and.push({ operationalPriority: filters.priority as never });
+    if (filters.category) and.push({ category: filters.category as never });
+    if (filters.verificationState) and.push({ verificationState: filters.verificationState as never });
+    if (filters.reportSource) and.push({ reportSource: filters.reportSource as never });
+    if (filters.search) {
+      and.push({
         OR: [
           { referenceCode: { contains: filters.search, mode: 'insensitive' as const } },
           { landmarkOrAddress: { contains: filters.search, mode: 'insensitive' as const } },
           { description: { contains: filters.search, mode: 'insensitive' as const } }
         ]
-      } : {}),
-      ...(filters.unassignedOnly ? { assignments: { none: { status: AssignmentStatus.ACTIVE as never } } } : {}),
-      ...(filters.assignedToUserId ? { assignments: { some: { assignedToUserId: filters.assignedToUserId, status: AssignmentStatus.ACTIVE as never } } } : {}),
-      ...(scopedAgencyId ? { assignments: { some: { agencyId: scopedAgencyId } } } : {})
-    };
+      });
+    }
+    if (filters.unassignedOnly) {
+      and.push({ assignments: { none: { status: AssignmentStatus.ACTIVE as never } } });
+    }
+    if (filters.assignedToUserId) {
+      and.push({ assignments: { some: { assignedToUserId: filters.assignedToUserId, status: AssignmentStatus.ACTIVE as never } } });
+    }
+    if (responderScope) {
+      const grants: Record<string, unknown>[] = [{ assignedToUserId: responderScope.userId }];
+      if (responderScope.agencyId) grants.push({ agencyId: responderScope.agencyId });
+      and.push({
+        assignments: {
+          some: {
+            status: { in: RESPONDER_VISIBLE_ASSIGNMENT_STATUSES as never[] },
+            OR: grants
+          }
+        }
+      });
+    }
+    const where = and.length > 0 ? { AND: and } : {};
     const page = filters.page && filters.page > 0 ? filters.page : 1;
     const take = filters.limit && filters.limit > 0 ? filters.limit : 50;
     const [items, total] = await Promise.all([
@@ -160,6 +191,34 @@ export class PrismaStore implements IDatabaseStore {
     return await prisma.notificationDelivery.findMany({ orderBy: { createdAt: 'desc' }, take: limit }) as unknown as NotificationDeliveryRecord[];
   }
 
+  async listNotificationDeliveriesByIncident(incidentId: string): Promise<NotificationDeliveryRecord[]> {
+    return await prisma.notificationDelivery.findMany({ where: { incidentId }, orderBy: { createdAt: 'asc' } }) as unknown as NotificationDeliveryRecord[];
+  }
+
+  async listContactsByUser(userId: string): Promise<EmergencyContactRecord[]> {
+    return await prisma.emergencyContact.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } });
+  }
+
+  async findContactById(id: string): Promise<EmergencyContactRecord | null> {
+    return await prisma.emergencyContact.findUnique({ where: { id } });
+  }
+
+  async createContact(data: Omit<EmergencyContactRecord, 'id' | 'createdAt' | 'updatedAt'>): Promise<EmergencyContactRecord> {
+    return await prisma.emergencyContact.create({ data });
+  }
+
+  async updateContact(id: string, updates: Partial<Omit<EmergencyContactRecord, 'id' | 'userId' | 'createdAt' | 'updatedAt'>>): Promise<EmergencyContactRecord> {
+    return await prisma.emergencyContact.update({ where: { id }, data: updates });
+  }
+
+  async deleteContact(id: string): Promise<void> {
+    await prisma.emergencyContact.delete({ where: { id } });
+  }
+
+  async countIncidentsByUser(userId: string): Promise<number> {
+    return await prisma.incident.count({ where: { createdByUserId: userId } });
+  }
+
   async createAuditLog(data: Omit<AuditLogRecord, 'id' | 'createdAt'>): Promise<AuditLogRecord> {
     return await prisma.auditLog.create({ data }) as unknown as AuditLogRecord;
   }
@@ -176,6 +235,7 @@ export class PrismaStore implements IDatabaseStore {
   async reset(): Promise<void> {
     await prisma.$transaction([
       prisma.notificationDelivery.deleteMany(),
+      prisma.emergencyContact.deleteMany(),
       prisma.incidentStatusEvent.deleteMany(),
       prisma.incidentMedia.deleteMany(),
       prisma.assignment.deleteMany(),

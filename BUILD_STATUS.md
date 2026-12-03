@@ -1,7 +1,31 @@
 # Build Status: AccidentAlarm
 
-**Date:** October 19, 2026  
+**Date:** December 3, 2026  
 **Status:** Local API, worker, dashboard, and Android debug APK builds pass; Android device QA and production-readiness work remain incomplete.
+
+## Crash Detection, Countdown & Emergency Contacts (December 3, 2026)
+
+Implements the remaining project objectives: automatic accident detection, a false-alarm countdown, reporter registration with emergency contacts, and SMS / mobile-data alerts.
+
+- **Android crash detection (Driving mode).** A user-started foreground service (`detection/CrashDetectionService.kt`) feeds the accelerometer, gyroscope and GPS speed into `detection/CrashDetector.kt`. It triggers when **all** hold: impact >= 4 g while the vehicle was moving (>= 15 km/h in the last 10 s); a gyroscope spike >= 3 rad/s within +/-1 s **or** a sudden stop (>= 20 -> < 5 km/h); then ~3 s of stillness after a 1.5 s settle period. Without GPS, a rotation spike is required. Thresholds live in `DetectionConfig` and **still need calibration on real phones and vehicles**.
+- **30 s cancel countdown.** `CrashAlertController` runs the countdown in the app process (not the screen), with alarm sound, vibration, a lock-screen full-screen alert (`CrashAlertActivity`) and notification actions ("I'm OK - cancel", "Send help now"). If the screen never appears, the alert is still sent.
+- **Alert delivery.** On expiry the phone texts every emergency contact directly with `SmsManager` (works without data), then posts an `AUTO_DETECTED` incident (time, GPS, sensor readings) to the API. If offline, WorkManager retries with the same idempotency key. Cancelling records a `FALSE_ALARM` incident; nobody is notified.
+- **Accounts & contacts.** `POST /auth/register` (REPORTER only), `PATCH /me/profile`, `GET/POST/PATCH/DELETE /me/contacts` (owner-only, max 5, E.164 validation). The app caches contacts in encrypted preferences so SMS works offline.
+- **Server SMS.** Auto-detected incidents queue one SMS per contact (skipped and recorded as `SENT` when the phone already texted them). The worker sends through `SMS_PROVIDER=twilio|africastalking`, falling back to the simulated logger when unset.
+- **Data model.** New `ReportSource` enum, `FALSE_ALARM` status, `emergency_contacts` table, and recipient/message columns on `notification_deliveries` (migration `20261203000000_crash_detection_contacts`).
+- **Dashboard.** Badges for every status (UNVERIFIED, DUPLICATE, CANCELLED and FALSE_ALARM were unstyled), an Auto-detected badge and source filter, a sensor-readings panel with the emergency contacts notified, buttons for every valid status transition, Auto-detected / False-alarm metrics, an "App Users" tab, and SMS recipients in the Alert Outbox. Reporter accounts cannot sign in to the dashboard and are excluded from the staff list.
+
+| Check | Result | Notes |
+|---|---|---|
+| `npm run build` | Passed | Contracts, API, worker, dashboard. |
+| `npm test -- --runInBand` | Passed | 5 suites, 67 tests (25 in `tests/crash-detection.test.ts`). |
+| Android `testDebugUnitTest assembleDebug` | Passed | 19 unit tests incl. 10 in `CrashDetectorTest` (real crash, sudden stop, phone dropped while stationary, hard braking, pothole, phone handled after impact, no GPS, countdown, SMS text). |
+| On-device QA | Not done | No device connected. Use the debug-only "Simulate crash" button on Home, or emulator Extended controls -> Virtual sensors. |
+| Supabase migration | Pending | Run `prisma migrate deploy` to apply `20261203000000_crash_detection_contacts`. |
+
+Notes:
+- Android 14+ only shows the lock-screen alert if the user allows full-screen notifications. The Home card links to that setting; the countdown notification still runs without it.
+- Server SMS needs a real provider account and a sender ID approved for the target country.
 
 ## Completed and Verified
 
@@ -32,7 +56,8 @@
 
 ## Remaining MVP and Release Work
 
-- Replace simulated notification providers with deployment-approved FCM/SMS/email providers and verify delivery configuration.
+- Configure a production SMS provider (`SMS_PROVIDER` + credentials) and replace the simulated FCM/email providers; verify delivery.
+- Calibrate crash-detection thresholds on physical devices and vehicles (`DetectionConfig`).
 - Complete Android reporter requirements: optional photo evidence/upload, unknown values for counts and hazards, draft preservation after recoverable failures, and wired public emergency configuration.
 - Verify emergency helpline numbers and agency details with the deployment authority; do not treat seeded/demo values as verified operational contacts.
 - Configure HTTPS and production secrets; remove seeded development credentials/data for deployed environments.

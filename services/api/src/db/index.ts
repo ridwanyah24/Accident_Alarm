@@ -1,5 +1,5 @@
 import bcrypt from 'bcryptjs';
-import { UserRole, AccountStatus, AgencyType, IncidentCategory, ReporterSeverity, OperationalPriority, LocationSource, IncidentStatus, VerificationState, AssignmentStatus } from '@accident-alarm/api-contracts';
+import { UserRole, AccountStatus, AgencyType, IncidentCategory, ReporterSeverity, OperationalPriority, LocationSource, IncidentStatus, VerificationState, AssignmentStatus, ReportSource } from '@accident-alarm/api-contracts';
 import { IDatabaseStore } from './store.interface';
 import { InMemoryStore } from './in-memory-store';
 import { PrismaStore } from './prisma-store';
@@ -147,6 +147,8 @@ export async function seedDefaultData(store: IDatabaseStore): Promise<void> {
     locationSource: LocationSource.GPS,
     landmarkOrAddress: 'Independence Way by Stadium Junction, Kaduna',
     status: IncidentStatus.ASSIGNED,
+    reportSource: ReportSource.MANUAL,
+    detectionData: null,
     verificationState: VerificationState.VERIFIED,
     duplicateOfIncidentId: null,
     closedAt: null
@@ -219,6 +221,8 @@ export async function seedDefaultData(store: IDatabaseStore): Promise<void> {
     locationSource: LocationSource.GPS,
     landmarkOrAddress: 'Opposite Central Market Gate 3, Ahmadu Bello Way',
     status: IncidentStatus.SUBMITTED,
+    reportSource: ReportSource.MANUAL,
+    detectionData: null,
     verificationState: VerificationState.PENDING,
     duplicateOfIncidentId: null,
     closedAt: null

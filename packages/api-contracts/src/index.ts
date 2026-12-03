@@ -59,6 +59,11 @@ export enum LocationSource {
   MANUAL = 'MANUAL'
 }
 
+export enum ReportSource {
+  MANUAL = 'MANUAL',
+  AUTO_DETECTED = 'AUTO_DETECTED'
+}
+
 export enum VerificationState {
   PENDING = 'PENDING',
   VERIFIED = 'VERIFIED',
@@ -78,7 +83,8 @@ export enum IncidentStatus {
   CLOSED = 'CLOSED',
   UNVERIFIED = 'UNVERIFIED',
   DUPLICATE = 'DUPLICATE',
-  CANCELLED = 'CANCELLED'
+  CANCELLED = 'CANCELLED',
+  FALSE_ALARM = 'FALSE_ALARM'
 }
 
 export enum AssignmentStatus {
@@ -160,6 +166,36 @@ export interface CreateIncidentRequest {
   occurredAtDevice?: string | null;
   location: IncidentLocationDto;
   contactMethod?: string | null;
+  reportSource?: ReportSource;
+  detectionData?: DetectionDataDto | null;
+}
+
+/** Sensor readings captured by the phone when it detected a possible crash. */
+export interface DetectionDataDto {
+  peakG?: number | null;
+  peakRotationRadS?: number | null;
+  speedBeforeKmh?: number | null;
+  speedAfterKmh?: number | null;
+  countdownSeconds?: number | null;
+  triggerReason?: string | null;
+  /** True when the phone already texted the emergency contacts itself (works without data). */
+  deviceSmsSent?: boolean | null;
+}
+
+/** One emergency-contact alert recorded for an incident. */
+export interface ContactAlertDto {
+  contactName?: string | null;
+  phone?: string | null;
+  sentBy: 'DEVICE' | 'SERVER';
+  status: DeliveryStatus;
+  createdAt: string;
+}
+
+/** Sent when the user cancels the crash countdown (a false alarm). */
+export interface FalseAlarmRequest {
+  occurredAtDevice?: string | null;
+  location?: IncidentLocationDto | null;
+  detectionData?: DetectionDataDto | null;
 }
 
 export interface IncidentCreationResult {
@@ -178,6 +214,7 @@ export interface IncidentPublicResponse {
   reporterSeverity: ReporterSeverity;
   status: IncidentStatus;
   statusDisplay: string;
+  reportSource: ReportSource;
   receivedAt: string;
   location: {
     source: LocationSource;
@@ -240,6 +277,11 @@ export interface IncidentStaffDetailResponse {
   receivedAt: string;
   location: IncidentLocationDto;
   status: IncidentStatus;
+  reportSource: ReportSource;
+  detectionData?: DetectionDataDto | null;
+  reporterName?: string | null;
+  reporterPhone?: string | null;
+  contactAlerts: ContactAlertDto[];
   verificationState: VerificationState;
   duplicateOfIncidentId?: string | null;
   closedAt?: string | null;
@@ -257,6 +299,7 @@ export interface IncidentFilterQuery {
   priority?: OperationalPriority;
   category?: IncidentCategory;
   verificationState?: VerificationState;
+  reportSource?: ReportSource;
   agencyId?: string;
   assignedToUserId?: string;
   unassignedOnly?: boolean;
@@ -300,6 +343,7 @@ export interface UserProfile {
   id: string;
   fullName: string;
   email: string;
+  phone?: string | null;
   role: UserRole;
   accountStatus: AccountStatus;
   agencyId?: string | null;
@@ -309,6 +353,46 @@ export interface UserProfile {
 export interface LoginRequest {
   email: string;
   password: string;
+}
+
+export interface RegisterRequest {
+  fullName: string;
+  email: string;
+  phone: string;
+  password: string;
+}
+
+export interface UpdateProfileRequest {
+  fullName?: string;
+  phone?: string;
+}
+
+export interface EmergencyContactDto {
+  id: string;
+  name: string;
+  phone: string;
+  relationship?: string | null;
+  notifySms: boolean;
+  createdAt: string;
+}
+
+export interface UpsertEmergencyContactRequest {
+  name: string;
+  phone: string;
+  relationship?: string | null;
+  notifySms?: boolean;
+}
+
+/** Staff-facing summary of a registered reporter. */
+export interface ReporterSummaryDto {
+  id: string;
+  fullName: string;
+  email: string;
+  phone?: string | null;
+  accountStatus: AccountStatus;
+  contactCount: number;
+  incidentCount: number;
+  createdAt: string;
 }
 
 export interface LoginResponse {
@@ -342,6 +426,22 @@ export interface AgencyDto {
   serviceAreaDescription?: string | null;
 }
 
+export interface CreateAgencyRequest {
+  name: string;
+  agencyType: AgencyType;
+  contactNumber?: string | null;
+  serviceAreaDescription?: string | null;
+  isActive?: boolean;
+}
+
+export interface UpdateAgencyRequest {
+  name?: string;
+  agencyType?: AgencyType;
+  contactNumber?: string | null;
+  serviceAreaDescription?: string | null;
+  isActive?: boolean;
+}
+
 // ==========================================
 // 7. Notification & Audit DTOs
 // ==========================================
@@ -350,6 +450,8 @@ export interface NotificationDeliveryDto {
   id: string;
   incidentId?: string | null;
   incidentReferenceCode?: string | null;
+  recipientContactName?: string | null;
+  recipientAddress?: string | null;
   channel: NotificationChannel;
   eventType: string;
   status: DeliveryStatus;
@@ -416,6 +518,8 @@ export function mapInternalToPublicStatus(status: IncidentStatus): string {
       return 'Marked as Duplicate Report';
     case IncidentStatus.CANCELLED:
       return 'Report Cancelled';
+    case IncidentStatus.FALSE_ALARM:
+      return 'False Alarm (Cancelled by User)';
     default:
       return 'Report Processing';
   }
@@ -440,5 +544,51 @@ export const VALID_STATUS_TRANSITIONS: Record<IncidentStatus, IncidentStatus[]> 
   [IncidentStatus.CLOSED]: [],
   [IncidentStatus.UNVERIFIED]: [IncidentStatus.UNDER_REVIEW, IncidentStatus.CLOSED],
   [IncidentStatus.DUPLICATE]: [IncidentStatus.CLOSED],
-  [IncidentStatus.CANCELLED]: [IncidentStatus.CLOSED]
+  [IncidentStatus.CANCELLED]: [IncidentStatus.CLOSED],
+  [IncidentStatus.FALSE_ALARM]: [IncidentStatus.CLOSED]
 };
+
+/** Statuses that mean the incident no longer needs operational attention. */
+export const INACTIVE_STATUSES: IncidentStatus[] = [
+  IncidentStatus.RESOLVED,
+  IncidentStatus.CLOSED,
+  IncidentStatus.CANCELLED,
+  IncidentStatus.DUPLICATE,
+  IncidentStatus.FALSE_ALARM
+];
+
+/** Basic E.164-style phone check: optional +, 7-15 digits. */
+export function isValidPhoneNumber(phone: string): boolean {
+  return typeof phone === 'string' && /^\+?[1-9]\d{6,14}$/.test(phone.replace(/[\s-]/g, ''));
+}
+
+export function normalizePhoneNumber(phone: string): string {
+  return phone.replace(/[\s-]/g, '');
+}
+
+/** Builds the SMS body sent to emergency contacts for an automatically detected accident. */
+export function buildAccidentAlertMessage(params: {
+  reporterName?: string | null;
+  occurredAt: string;
+  latitude: number;
+  longitude: number;
+  referenceCode: string;
+}): string {
+  const who = params.reporterName?.trim() || 'A registered AccidentAlarm user';
+  const lat = params.latitude.toFixed(6);
+  const lng = params.longitude.toFixed(6);
+  return `ACCIDENT ALERT: ${who} may have been in a road accident at ${params.occurredAt}. ` +
+    `Location: https://maps.google.com/?q=${lat},${lng} . Ref ${params.referenceCode}. ` +
+    `Sent automatically by AccidentAlarm.`;
+}
+
+/**
+ * Field statuses a RESPONDER may set on an incident their unit is assigned to.
+ * Every other transition (acknowledge, assign, close, cancel, duplicate...) is reserved
+ * for DISPATCHER and ADMIN roles.
+ */
+export const RESPONDER_SETTABLE_STATUSES: IncidentStatus[] = [
+  IncidentStatus.EN_ROUTE,
+  IncidentStatus.ON_SCENE,
+  IncidentStatus.RESOLVED
+];

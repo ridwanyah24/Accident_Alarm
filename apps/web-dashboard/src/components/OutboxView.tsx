@@ -44,6 +44,7 @@ export const OutboxView: React.FC = () => {
               <th style={{ padding: '12px 16px' }}>Incident Ref</th>
               <th style={{ padding: '12px 16px' }}>Channel</th>
               <th style={{ padding: '12px 16px' }}>Event Type</th>
+              <th style={{ padding: '12px 16px' }}>Recipient</th>
               <th style={{ padding: '12px 16px' }}>Status</th>
               <th style={{ padding: '12px 16px' }}>Attempts</th>
               <th style={{ padding: '12px 16px' }}>Created</th>
@@ -53,14 +54,14 @@ export const OutboxView: React.FC = () => {
           <tbody>
             {notifications.length === 0 ? (
               <tr>
-                <td colSpan={7} style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
+                <td colSpan={8} style={{ padding: '32px', textAlign: 'center', color: 'var(--text-muted)' }}>
                   {loading ? 'Loading outbox deliveries...' : 'No notification deliveries recorded.'}
                 </td>
               </tr>
             ) : (
               notifications.map(n => {
                 const statusColor =
-                  n.status === ApiContracts.DeliveryStatus.DELIVERED
+                  n.status === ApiContracts.DeliveryStatus.DELIVERED || n.status === ApiContracts.DeliveryStatus.SENT
                     ? '#10b981'
                     : n.status === ApiContracts.DeliveryStatus.FAILED
                     ? '#ef4444'
@@ -75,6 +76,16 @@ export const OutboxView: React.FC = () => {
                       <span className="badge-live">{n.channel}</span>
                     </td>
                     <td style={{ padding: '12px 16px' }}>{n.eventType}</td>
+                    <td style={{ padding: '12px 16px' }}>
+                      {n.recipientAddress ? (
+                        <>
+                          {n.recipientContactName && <strong>{n.recipientContactName} </strong>}
+                          <span style={{ fontFamily: 'var(--font-mono)' }}>{n.recipientAddress}</span>
+                        </>
+                      ) : (
+                        <span style={{ color: 'var(--text-muted)' }}>Duty queue</span>
+                      )}
+                    </td>
                     <td style={{ padding: '12px 16px', color: statusColor, fontWeight: 700 }}>
                       {n.status}
                     </td>

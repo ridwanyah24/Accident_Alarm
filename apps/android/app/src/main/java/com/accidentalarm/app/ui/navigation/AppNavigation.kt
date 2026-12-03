@@ -6,6 +6,8 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
+import com.accidentalarm.app.ui.screens.AccountScreen
+import com.accidentalarm.app.ui.screens.AuthScreen
 import com.accidentalarm.app.ui.screens.HomeScreen
 import com.accidentalarm.app.ui.screens.MyReportsScreen
 import com.accidentalarm.app.ui.screens.ReportFlowScreen
@@ -22,6 +24,12 @@ sealed class Screen(val route: String) {
 
     /** Multi-step incident report wizard (UC-02). */
     object Report : Screen("report")
+
+    /** Sign in / register. */
+    object Auth : Screen("auth")
+
+    /** Profile and emergency contacts. */
+    object Account : Screen("account")
 
     /** Past reports list with live status polling (UC-04). */
     object MyReports : Screen("my_reports")
@@ -49,7 +57,31 @@ fun AppNavigation() {
         composable(Screen.Home.route) {
             HomeScreen(
                 onNavigateToReport = { navController.navigate(Screen.Report.route) },
-                onNavigateToHistory = { navController.navigate(Screen.MyReports.route) }
+                onNavigateToHistory = { navController.navigate(Screen.MyReports.route) },
+                onNavigateToAuth = { navController.navigate(Screen.Auth.route) },
+                onNavigateToAccount = { navController.navigate(Screen.Account.route) }
+            )
+        }
+
+        composable(Screen.Auth.route) {
+            AuthScreen(
+                onNavigateBack = { navController.popBackStack() },
+                onSignedIn = {
+                    navController.navigate(Screen.Account.route) {
+                        popUpTo(Screen.Home.route)
+                    }
+                }
+            )
+        }
+
+        composable(Screen.Account.route) {
+            AccountScreen(
+                onNavigateBack = { navController.popBackStack() },
+                onSignedOut = {
+                    navController.navigate(Screen.Home.route) {
+                        popUpTo(Screen.Home.route) { inclusive = true }
+                    }
+                }
             )
         }
 

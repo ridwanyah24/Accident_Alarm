@@ -4,7 +4,8 @@ import jwt from 'jsonwebtoken';
 import { UserRole, AccountStatus, UserProfile } from '@accident-alarm/api-contracts';
 import { config } from '../config';
 import { getDbStore } from '../db';
-import { UnauthorizedError, ForbiddenError } from '../common/errors';
+import { UnauthorizedError, ForbiddenError, ConflictError } from '../common/errors';
+import { UserRecord } from '../db/store.interface';
 
 export interface TokenPayload {
   userId: string;
@@ -12,6 +13,8 @@ export interface TokenPayload {
   role: UserRole;
   fullName: string | null;
   agencyId: string | null;
+  /** Must equal the user's current tokenVersion; see revokeUserSessions(). */
+  tv: number;
 }
 
 export class AuthService {
@@ -39,6 +42,44 @@ export class AuthService {
     // Update last login timestamp
     await store.updateUser(user.id, { lastLoginAt: new Date() });
 
+    return this.issueSession(user);
+  }
+
+  /**
+   * Self-service registration for members of the public. Always creates a REPORTER
+   * account; staff roles can only be granted through the admin invitation flow.
+   */
+  async register(input: { fullName: string; email: string; phone: string; password: string }): Promise<{ token: string; user: UserProfile }> {
+    const store = getDbStore();
+    const email = input.email.toLowerCase().trim();
+    if (await store.findUserByEmail(email)) {
+      throw new ConflictError('An account with this email address already exists.');
+    }
+
+    const user = await store.createUser({
+      fullName: input.fullName.trim(),
+      email,
+      phone: input.phone,
+      passwordHash: await this.hashPassword(input.password),
+      role: UserRole.REPORTER,
+      accountStatus: AccountStatus.ACTIVE,
+      agencyId: null
+    });
+
+    await store.createAuditLog({
+      actorUserId: user.id,
+      action: 'REPORTER_REGISTERED',
+      entityType: 'USER',
+      entityId: user.id,
+      ipAddress: null,
+      metadata: null
+    });
+
+    return this.issueSession(await store.updateUser(user.id, { lastLoginAt: new Date() }));
+  }
+
+  private async issueSession(user: UserRecord): Promise<{ token: string; user: UserProfile }> {
+    const store = getDbStore();
     // Fetch agency name if assigned
     let agencyName: string | null = null;
     if (user.agencyId) {
@@ -53,17 +94,20 @@ export class AuthService {
       email: user.email,
       role: user.role,
       fullName: user.fullName,
-      agencyId: user.agencyId
+      agencyId: user.agencyId,
+      tv: user.tokenVersion
     };
 
     const token = jwt.sign(payload, config.authSecret, {
-      expiresIn: '24h'
+      algorithm: 'HS256',
+      expiresIn: config.jwtExpiresIn as jwt.SignOptions['expiresIn']
     });
 
     const userProfile: UserProfile = {
       id: user.id,
       fullName: user.fullName || 'Anonymous User',
       email: user.email || '',
+      phone: user.phone,
       role: user.role,
       accountStatus: user.accountStatus,
       agencyId: user.agencyId,
@@ -75,7 +119,7 @@ export class AuthService {
 
   verifyToken(token: string): TokenPayload {
     try {
-      return jwt.verify(token, config.authSecret) as TokenPayload;
+      return jwt.verify(token, config.authSecret, { algorithms: ['HS256'] }) as TokenPayload;
     } catch {
       throw new UnauthorizedError('Invalid or expired authentication token.');
     }

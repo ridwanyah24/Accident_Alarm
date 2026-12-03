@@ -4,6 +4,7 @@ import { AssignmentStatus, UserRole, ApiResponse, IncidentAssignmentDto } from '
 import { assignmentsService } from './assignments.service';
 import { authenticate, requireRole } from '../auth/auth.middleware';
 import { validateBody } from '../common/middleware';
+import { actorFromRequest } from '../auth/access';
 
 const router = Router();
 
@@ -49,7 +50,7 @@ router.patch(
     try {
       if (!req.user) return;
       const { id } = req.params;
-      const result = await assignmentsService.updateAssignment(id, req.body, req.user.id);
+      const result = await assignmentsService.updateAssignment(id, req.body, actorFromRequest(req));
       const response: ApiResponse<IncidentAssignmentDto> = {
         data: result
       };

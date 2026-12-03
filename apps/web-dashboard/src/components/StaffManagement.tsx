@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import * as ApiContracts from '@accident-alarm/api-contracts';
 import { api } from '../services/api';
+import { AgencyManagement } from './AgencyManagement';
 
 export const StaffManagement: React.FC = () => {
   const [users, setUsers] = useState<ApiContracts.UserProfile[]>([]);
@@ -17,8 +18,9 @@ export const StaffManagement: React.FC = () => {
       const [uList, aList] = await Promise.all([api.getStaffUsers(), api.getAgencies()]);
       setUsers(uList);
       setAgencies(aList);
-      if (aList.length > 0 && !agencyId) {
-        setAgencyId(aList[0].id);
+      const active = aList.filter(a => a.isActive);
+      if (!active.some(a => a.id === agencyId)) {
+        setAgencyId(active.length > 0 ? active[0].id : '');
       }
     } catch (err) {
       console.error('Failed to load staff management data:', err);
@@ -28,6 +30,9 @@ export const StaffManagement: React.FC = () => {
   useEffect(() => {
     loadData();
   }, []);
+
+  const activeAgencies = agencies.filter(a => a.isActive);
+  const needsAgency = role !== ApiContracts.UserRole.ADMIN;
 
   const handleInvite = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -123,6 +128,8 @@ export const StaffManagement: React.FC = () => {
         </table>
       </div>
 
+      <AgencyManagement agencies={agencies} onChanged={loadData} />
+
       {/* Invite Modal */}
       {isInviteOpen && (
         <div className="modal-overlay">
@@ -182,12 +189,15 @@ export const StaffManagement: React.FC = () => {
                       onChange={e => setAgencyId(e.target.value)}
                       required
                     >
-                      {agencies.map(a => (
+                      {activeAgencies.map(a => (
                         <option key={a.id} value={a.id}>
                           {a.name} ({a.agencyType})
                         </option>
                       ))}
                     </select>
+                    {activeAgencies.length === 0 && (
+                      <p className="form-hint">Add an active response agency below before inviting dispatchers or responders.</p>
+                    )}
                   </div>
                 )}
               </div>
@@ -196,7 +206,7 @@ export const StaffManagement: React.FC = () => {
                 <button type="button" className="btn btn-secondary" onClick={() => setIsInviteOpen(false)} disabled={isSubmitting}>
                   Cancel
                 </button>
-                <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
+                <button type="submit" className="btn btn-primary" disabled={isSubmitting || (needsAgency && !agencyId)}>
                   {isSubmitting ? 'Sending Invite...' : 'Create Account'}
                 </button>
               </div>

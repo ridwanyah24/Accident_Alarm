@@ -62,6 +62,11 @@ enum LocationSource {
   MANUAL
 }
 
+enum ReportSource {
+  MANUAL
+  AUTO_DETECTED
+}
+
 enum VerificationState {
   PENDING
   VERIFIED
@@ -82,6 +87,7 @@ enum IncidentStatus {
   UNVERIFIED
   DUPLICATE
   CANCELLED
+  FALSE_ALARM
 }
 
 enum AssignmentStatus {
@@ -118,6 +124,8 @@ model User {
   createdAt     DateTime      @default(now()) @map("created_at")
   updatedAt     DateTime      @updatedAt @map("updated_at")
   lastLoginAt   DateTime?     @map("last_login_at")
+  // Incremented to revoke every issued JWT for this user (logout, suspension).
+  tokenVersion  Int           @default(0) @map("token_version")
 
   agency             Agency?                 @relation(fields: [agencyId], references: [id], onDelete: SetNull)
   createdIncidents   Incident[]              @relation("UserCreatedIncidents")
@@ -126,6 +134,7 @@ model User {
   statusEvents       IncidentStatusEvent[]
   notifications      NotificationDelivery[]
   auditLogs          AuditLog[]
+  emergencyContacts  EmergencyContact[]
   media              IncidentMedia[]
 
   @@index([role, accountStatus])
@@ -172,6 +181,9 @@ model Incident {
   locationSource          LocationSource      @default(GPS) @map("location_source")
   landmarkOrAddress       String?             @map("landmark_or_address")
   status                  IncidentStatus      @default(SUBMITTED)
+  reportSource            ReportSource        @default(MANUAL) @map("report_source")
+  // JSON-encoded sensor readings for automatically detected incidents
+  detectionData           String?             @map("detection_data")
   verificationState       VerificationState   @default(PENDING) @map("verification_state")
   duplicateOfIncidentId   String?             @map("duplicate_of_incident_id")
   closedAt                DateTime?           @map("closed_at")
@@ -190,6 +202,8 @@ model Incident {
   @@index([verificationState])
   @@index([category])
   @@index([operationalPriority])
+  @@index([reportSource])
+  @@index([createdByUserId])
   @@map("incidents")
 }
 
@@ -254,6 +268,9 @@ model NotificationDelivery {
   id                String              @id @default(uuid())
   incidentId        String?             @map("incident_id")
   recipientUserId   String?             @map("recipient_user_id")
+  recipientContactId String?            @map("recipient_contact_id")
+  recipientAddress  String?             @map("recipient_address")
+  messageBody       String?             @map("message_body")
   channel           NotificationChannel
   eventType         String              @map("event_type")
   providerMessageId String?             @map("provider_message_id")
@@ -267,10 +284,28 @@ model NotificationDelivery {
 
   incident          Incident?           @relation(fields: [incidentId], references: [id], onDelete: Cascade)
   recipientUser     User?               @relation(fields: [recipientUserId], references: [id], onDelete: SetNull)
+  recipientContact  EmergencyContact?   @relation(fields: [recipientContactId], references: [id], onDelete: SetNull)
 
   @@index([status, createdAt])
   @@index([incidentId])
   @@map("notification_deliveries")
+}
+
+model EmergencyContact {
+  id           String   @id @default(uuid())
+  userId       String   @map("user_id")
+  name         String
+  phone        String
+  relationship String?
+  notifySms    Boolean  @default(true) @map("notify_sms")
+  createdAt    DateTime @default(now()) @map("created_at")
+  updatedAt    DateTime @updatedAt @map("updated_at")
+
+  user          User                   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  notifications NotificationDelivery[]
+
+  @@index([userId])
+  @@map("emergency_contacts")
 }
 
 model AuditLog {

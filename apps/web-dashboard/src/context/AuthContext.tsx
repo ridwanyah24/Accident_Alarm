@@ -6,7 +6,7 @@ interface AuthContextType {
   user: ApiContracts.UserProfile | null;
   loading: boolean;
   login: (email: string, pass: string) => Promise<void>;
-  logout: () => void;
+  logout: () => Promise<void>;
   isAdmin: boolean;
   isDispatcher: boolean;
   isResponder: boolean;
@@ -18,16 +18,26 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [user, setUser] = useState<ApiContracts.UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
 
+  // Any 401 on a signed-in request (logout elsewhere, suspension, expiry) returns to sign-in.
+  useEffect(() => {
+    api.onUnauthorized(() => setUser(null));
+    return () => api.onUnauthorized(null);
+  }, []);
+
   useEffect(() => {
     async function initAuth() {
       const token = api.getToken();
       if (token) {
         try {
           const profile = await api.getCurrentUser();
-          setUser(profile);
+          if (profile.role === ApiContracts.UserRole.REPORTER) {
+            api.clearSession();
+          } else {
+            setUser(profile);
+          }
         } catch (err) {
           console.warn('Failed to restore session:', err);
-          api.logout();
+          api.clearSession();
         }
       }
       setLoading(false);
@@ -39,14 +49,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setLoading(true);
     try {
       const res = await api.login(email, pass);
+      if (res.user.role === ApiContracts.UserRole.REPORTER) {
+        api.clearSession();
+        throw new Error('This dashboard is for emergency staff. Members of the public should use the AccidentAlarm mobile app.');
+      }
       setUser(res.user);
     } finally {
       setLoading(false);
     }
   };
 
-  const logout = () => {
-    api.logout();
+  const logout = async () => {
+    await api.logout();
     setUser(null);
   };
 

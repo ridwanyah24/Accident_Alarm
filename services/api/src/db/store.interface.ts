@@ -11,6 +11,7 @@ import {
   AssignmentStatus,
   NotificationChannel,
   DeliveryStatus,
+  ReportSource,
   IncidentFilterQuery
 } from '@accident-alarm/api-contracts';
 
@@ -26,6 +27,14 @@ export interface UserRecord {
   createdAt: Date;
   updatedAt: Date;
   lastLoginAt: Date | null;
+  /** Embedded in issued JWTs; bumping it revokes every outstanding session. */
+  tokenVersion: number;
+}
+
+/** Restricts incident visibility for RESPONDER accounts. */
+export interface ResponderScope {
+  agencyId: string | null;
+  userId: string;
 }
 
 export interface AgencyRecord {
@@ -62,6 +71,9 @@ export interface IncidentRecord {
   locationSource: LocationSource;
   landmarkOrAddress: string | null;
   status: IncidentStatus;
+  reportSource: ReportSource;
+  /** JSON-encoded DetectionDataDto for automatically detected incidents. */
+  detectionData: string | null;
   verificationState: VerificationState;
   duplicateOfIncidentId: string | null;
   closedAt: Date | null;
@@ -108,6 +120,11 @@ export interface NotificationDeliveryRecord {
   id: string;
   incidentId: string | null;
   recipientUserId: string | null;
+  recipientContactId?: string | null;
+  /** Phone number / address snapshot at queue time. */
+  recipientAddress?: string | null;
+  /** Pre-rendered message body; workers fall back to a generic text when absent. */
+  messageBody?: string | null;
   channel: NotificationChannel;
   eventType: string;
   providerMessageId: string | null;
@@ -118,6 +135,17 @@ export interface NotificationDeliveryRecord {
   nextAttemptAt: Date | null;
   sentAt: Date | null;
   deliveredAt: Date | null;
+}
+
+export interface EmergencyContactRecord {
+  id: string;
+  userId: string;
+  name: string;
+  phone: string;
+  relationship: string | null;
+  notifySms: boolean;
+  createdAt: Date;
+  updatedAt: Date;
 }
 
 export interface AuditLogRecord {
@@ -135,14 +163,17 @@ export interface IDatabaseStore {
   // Users
   findUserById(id: string): Promise<UserRecord | null>;
   findUserByEmail(email: string): Promise<UserRecord | null>;
-  createUser(user: Omit<UserRecord, 'id' | 'createdAt' | 'updatedAt' | 'lastLoginAt'>): Promise<UserRecord>;
+  createUser(user: Omit<UserRecord, 'id' | 'createdAt' | 'updatedAt' | 'lastLoginAt' | 'tokenVersion'>): Promise<UserRecord>;
   updateUser(id: string, updates: Partial<UserRecord>): Promise<UserRecord>;
+  /** Atomically increments the user's token version, invalidating all issued JWTs. */
+  revokeUserSessions(id: string): Promise<UserRecord>;
   listUsers(role?: UserRole): Promise<UserRecord[]>;
 
   // Agencies
   findAgencyById(id: string): Promise<AgencyRecord | null>;
   listAgencies(): Promise<AgencyRecord[]>;
   createAgency(agency: Omit<AgencyRecord, 'id' | 'createdAt' | 'updatedAt'>): Promise<AgencyRecord>;
+  updateAgency(id: string, updates: Partial<Omit<AgencyRecord, 'id' | 'createdAt' | 'updatedAt'>>): Promise<AgencyRecord>;
 
   // Incidents
   findIncidentById(id: string): Promise<IncidentRecord | null>;
@@ -150,7 +181,11 @@ export interface IDatabaseStore {
   findIncidentByIdempotencyKey(key: string): Promise<IncidentRecord | null>;
   createIncident(incident: Omit<IncidentRecord, 'id' | 'receivedAt' | 'createdAt' | 'updatedAt'>): Promise<IncidentRecord>;
   updateIncident(id: string, updates: Partial<IncidentRecord>): Promise<IncidentRecord>;
-  listIncidents(filters?: IncidentFilterQuery, scopedAgencyId?: string | null): Promise<{ items: IncidentRecord[]; total: number }>;
+  /**
+   * When `responderScope` is given, only incidents with an ACTIVE or COMPLETED assignment
+   * to the responder's agency, or to the responder personally, are returned.
+   */
+  listIncidents(filters?: IncidentFilterQuery, responderScope?: ResponderScope | null): Promise<{ items: IncidentRecord[]; total: number }>;
 
   // Assignments
   findAssignmentById(id: string): Promise<AssignmentRecord | null>;
@@ -171,10 +206,19 @@ export interface IDatabaseStore {
   listPendingNotificationDeliveries(limit?: number): Promise<NotificationDeliveryRecord[]>;
   updateNotificationDelivery(id: string, updates: Partial<NotificationDeliveryRecord>): Promise<NotificationDeliveryRecord>;
   listNotificationDeliveries(limit?: number): Promise<NotificationDeliveryRecord[]>;
+  listNotificationDeliveriesByIncident(incidentId: string): Promise<NotificationDeliveryRecord[]>;
 
   // Audit Logs
   createAuditLog(log: Omit<AuditLogRecord, 'id' | 'createdAt'>): Promise<AuditLogRecord>;
   listAuditLogs(limit?: number): Promise<AuditLogRecord[]>;
+
+  // Emergency contacts
+  listContactsByUser(userId: string): Promise<EmergencyContactRecord[]>;
+  findContactById(id: string): Promise<EmergencyContactRecord | null>;
+  createContact(contact: Omit<EmergencyContactRecord, 'id' | 'createdAt' | 'updatedAt'>): Promise<EmergencyContactRecord>;
+  updateContact(id: string, updates: Partial<Omit<EmergencyContactRecord, 'id' | 'userId' | 'createdAt' | 'updatedAt'>>): Promise<EmergencyContactRecord>;
+  deleteContact(id: string): Promise<void>;
+  countIncidentsByUser(userId: string): Promise<number>;
 
   // Health / Reset
   checkHealth(): Promise<boolean>;

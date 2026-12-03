@@ -43,7 +43,48 @@ export const IncidentDetail: React.FC<IncidentDetailProps> = ({
     }
   };
 
-  const isUnverified = incident.verificationState === ApiContracts.VerificationState.PENDING || incident.verificationState === ApiContracts.VerificationState.UNVERIFIED;
+  const isFalseAlarm = incident.status === ApiContracts.IncidentStatus.FALSE_ALARM;
+  const isAuto = incident.reportSource === ApiContracts.ReportSource.AUTO_DETECTED;
+  const isUnverified = !isFalseAlarm && (incident.verificationState === ApiContracts.VerificationState.PENDING || incident.verificationState === ApiContracts.VerificationState.UNVERIFIED);
+
+  // Transitions already offered by the primary lifecycle buttons below.
+  const primaryTargets: Partial<Record<ApiContracts.IncidentStatus, ApiContracts.IncidentStatus>> = {
+    [ApiContracts.IncidentStatus.SUBMITTED]: ApiContracts.IncidentStatus.ACKNOWLEDGED,
+    [ApiContracts.IncidentStatus.ACKNOWLEDGED]: ApiContracts.IncidentStatus.ASSIGNED,
+    [ApiContracts.IncidentStatus.ASSIGNED]: ApiContracts.IncidentStatus.EN_ROUTE,
+    [ApiContracts.IncidentStatus.EN_ROUTE]: ApiContracts.IncidentStatus.ON_SCENE,
+    [ApiContracts.IncidentStatus.ON_SCENE]: ApiContracts.IncidentStatus.RESOLVED,
+    [ApiContracts.IncidentStatus.RESOLVED]: ApiContracts.IncidentStatus.CLOSED
+  };
+  const otherTransitions = isDispatcher
+    ? (ApiContracts.VALID_STATUS_TRANSITIONS[incident.status] || []).filter(
+        s => s !== primaryTargets[incident.status] && s !== ApiContracts.IncidentStatus.ASSIGNED
+      )
+    : [];
+  const transitionLabel: Record<ApiContracts.IncidentStatus, string> = {
+    [ApiContracts.IncidentStatus.SUBMITTED]: 'Back to Submitted',
+    [ApiContracts.IncidentStatus.UNDER_REVIEW]: 'Mark Under Review',
+    [ApiContracts.IncidentStatus.ACKNOWLEDGED]: 'Back to Acknowledged',
+    [ApiContracts.IncidentStatus.ASSIGNED]: 'Back to Assigned',
+    [ApiContracts.IncidentStatus.EN_ROUTE]: 'Mark En Route',
+    [ApiContracts.IncidentStatus.ON_SCENE]: 'Mark On Scene',
+    [ApiContracts.IncidentStatus.RESOLVED]: 'Mark Resolved',
+    [ApiContracts.IncidentStatus.CLOSED]: isFalseAlarm ? 'Close False Alarm' : 'Close Incident File',
+    [ApiContracts.IncidentStatus.UNVERIFIED]: 'Mark Unable to Verify',
+    [ApiContracts.IncidentStatus.DUPLICATE]: 'Mark as Duplicate',
+    [ApiContracts.IncidentStatus.CANCELLED]: 'Cancel Incident',
+    [ApiContracts.IncidentStatus.FALSE_ALARM]: 'Mark False Alarm'
+  };
+  const needsConfirm = (s: ApiContracts.IncidentStatus) =>
+    s === ApiContracts.IncidentStatus.CANCELLED || s === ApiContracts.IncidentStatus.DUPLICATE || s === ApiContracts.IncidentStatus.UNVERIFIED;
+
+  const handleOtherTransition = async (s: ApiContracts.IncidentStatus) => {
+    if (needsConfirm(s) && !window.confirm(`${transitionLabel[s]} for ${incident.referenceCode}?`)) return;
+    await handleStatusChange(s);
+  };
+
+  const detection = incident.detectionData;
+  const fmt = (v: number | null | undefined, unit: string) => (v === null || v === undefined ? '—' : `${v}${unit}`);
 
   return (
     <div className="glass-panel detail-panel">
@@ -58,6 +99,7 @@ export const IncidentDetail: React.FC<IncidentDetailProps> = ({
             <span className={`status-badge severity-${incident.reporterSeverity}`}>
               {incident.reporterSeverity}
             </span>
+            {isAuto && <span className="status-badge source-AUTO_DETECTED">Auto-detected</span>}
           </h2>
           <div style={{ fontSize: '0.82rem', color: 'var(--text-muted)', marginTop: '4px' }}>
             Received at {new Date(incident.receivedAt).toLocaleString()} ({incident.category.replace('_', ' ')})
@@ -103,9 +145,57 @@ export const IncidentDetail: React.FC<IncidentDetailProps> = ({
         </div>
       )}
 
+      {/* Automatic detection: sensor readings and emergency-contact alerts */}
+      {isAuto && (
+        <div className="detail-card" style={{ marginBottom: '20px' }}>
+          <div className="card-title">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <rect x="5" y="2" width="14" height="20" rx="2" />
+              <path d="M9 7l3 3 3-3" />
+            </svg>
+            {isFalseAlarm ? 'False Alarm — cancelled by user during countdown' : 'Detected automatically by phone sensors'}
+          </div>
+          <div className="sensor-grid">
+            <div><div className="label">Peak impact</div><div className="value">{fmt(detection?.peakG, ' g')}</div></div>
+            <div><div className="label">Peak rotation</div><div className="value">{fmt(detection?.peakRotationRadS, ' rad/s')}</div></div>
+            <div><div className="label">Speed before</div><div className="value">{fmt(detection?.speedBeforeKmh, ' km/h')}</div></div>
+            <div><div className="label">Speed after</div><div className="value">{fmt(detection?.speedAfterKmh, ' km/h')}</div></div>
+            <div><div className="label">Countdown</div><div className="value">{fmt(detection?.countdownSeconds, ' s')}</div></div>
+          </div>
+          <div style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', display: 'flex', gap: '16px', flexWrap: 'wrap' }}>
+            {detection?.triggerReason && <span>Trigger: <strong>{detection.triggerReason}</strong></span>}
+            {incident.occurredAtDevice && <span>Detected at: <strong>{new Date(incident.occurredAtDevice).toLocaleString()}</strong></span>}
+            {incident.reporterName && <span>Driver: <strong>{incident.reporterName}</strong>{incident.reporterPhone && <> ({incident.reporterPhone})</>}</span>}
+          </div>
+
+          {!isFalseAlarm && (
+            <div style={{ marginTop: '14px' }}>
+              <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)', marginBottom: '4px' }}>
+                EMERGENCY CONTACTS NOTIFIED ({incident.contactAlerts.length})
+              </div>
+              {incident.contactAlerts.length === 0 ? (
+                <div style={{ fontSize: '0.85rem', color: '#f59e0b' }}>No emergency contacts were registered for SMS alerts.</div>
+              ) : (
+                incident.contactAlerts.map((c, i) => (
+                  <div key={i} className="contact-alert-row">
+                    <span><strong>{c.contactName || 'Removed contact'}</strong> <span style={{ fontFamily: 'var(--font-mono)' }}>{c.phone}</span></span>
+                    <span style={{ color: 'var(--text-muted)' }}>
+                      SMS {c.sentBy === 'DEVICE' ? 'sent from phone' : 'via server'} ·{' '}
+                      <strong style={{ color: c.status === ApiContracts.DeliveryStatus.FAILED ? '#ef4444' : c.status === ApiContracts.DeliveryStatus.QUEUED ? '#f59e0b' : '#10b981' }}>
+                        {c.status}
+                      </strong>
+                    </span>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Operational Fast Lifecycle Progression */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', marginBottom: '20px' }}>
-        {incident.status === ApiContracts.IncidentStatus.SUBMITTED && (
+        {isDispatcher && incident.status === ApiContracts.IncidentStatus.SUBMITTED && (
           <button
             className="btn btn-primary"
             disabled={isUpdatingStatus}
@@ -114,7 +204,7 @@ export const IncidentDetail: React.FC<IncidentDetailProps> = ({
             Acknowledge Receipt
           </button>
         )}
-        {incident.status === ApiContracts.IncidentStatus.ACKNOWLEDGED && (
+        {isDispatcher && incident.status === ApiContracts.IncidentStatus.ACKNOWLEDGED && (
           <button
             className="btn btn-primary"
             disabled={isUpdatingStatus}
@@ -150,7 +240,7 @@ export const IncidentDetail: React.FC<IncidentDetailProps> = ({
             Mark Incident Resolved
           </button>
         )}
-        {incident.status === ApiContracts.IncidentStatus.RESOLVED && (
+        {isDispatcher && incident.status === ApiContracts.IncidentStatus.RESOLVED && (
           <button
             className="btn btn-secondary"
             disabled={isUpdatingStatus}
@@ -159,6 +249,16 @@ export const IncidentDetail: React.FC<IncidentDetailProps> = ({
             Close Incident File
           </button>
         )}
+        {otherTransitions.map(s => (
+          <button
+            key={s}
+            className={`btn ${s === ApiContracts.IncidentStatus.CANCELLED ? 'btn-danger' : 'btn-secondary'}`}
+            disabled={isUpdatingStatus}
+            onClick={() => handleOtherTransition(s)}
+          >
+            {transitionLabel[s]}
+          </button>
+        ))}
       </div>
 
       {/* Detail Grid */}

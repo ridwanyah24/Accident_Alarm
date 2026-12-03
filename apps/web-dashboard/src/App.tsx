@@ -14,21 +14,28 @@ import { StaffManagement } from './components/StaffManagement';
 import { AuditLogsView } from './components/AuditLogsView';
 import { NewReportModal } from './components/NewReportModal';
 import { LoginView } from './components/LoginView';
+import { ReportersView } from './components/ReportersView';
 
-type ActiveTab = 'queue' | 'responder' | 'notifications' | 'staff' | 'audit';
+type ActiveTab = 'queue' | 'responder' | 'notifications' | 'reporters' | 'staff' | 'audit';
+
+/** Queue refresh interval. Polling pauses while the browser tab is hidden. */
+const POLL_INTERVAL_MS = 10000;
 
 export const App: React.FC = () => {
-  const { user, loading: authLoading, isAdmin, isResponder } = useAuth();
+  const { user, loading: authLoading, isAdmin, isDispatcher, isResponder } = useAuth();
   const [activeTab, setActiveTab] = useState<ActiveTab>('queue');
   const [incidents, setIncidents] = useState<ApiContracts.IncidentStaffDetailResponse[]>([]);
   const [selectedIncidentId, setSelectedIncidentId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [lastSyncedAt, setLastSyncedAt] = useState<Date | null>(null);
 
   // Filters
   const [searchTerm, setSearchTerm] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [severityFilter, setSeverityFilter] = useState('');
   const [verificationFilter, setVerificationFilter] = useState('');
+  const [sourceFilter, setSourceFilter] = useState('');
 
   // Modals
   const [isTriageOpen, setIsTriageOpen] = useState(false);
@@ -39,11 +46,14 @@ export const App: React.FC = () => {
     try {
       const data = await api.getIncidents();
       setIncidents(data.items);
+      setSyncError(null);
+      setLastSyncedAt(new Date());
       if (data.items.length > 0 && !selectedIncidentId) {
         setSelectedIncidentId(data.items[0].id);
       }
     } catch (err) {
-      console.warn('API polling wait or offline:', err);
+      console.warn('Incident queue refresh failed:', err);
+      setSyncError(err instanceof Error ? err.message : 'Unable to reach the server.');
     } finally {
       setLoading(false);
     }
@@ -57,8 +67,32 @@ export const App: React.FC = () => {
     }
     setLoading(true);
     loadIncidents();
-    const interval = setInterval(loadIncidents, 4000);
-    return () => clearInterval(interval);
+
+    let interval: ReturnType<typeof setInterval> | null = null;
+    const startPolling = () => {
+      if (interval === null) interval = setInterval(loadIncidents, POLL_INTERVAL_MS);
+    };
+    const stopPolling = () => {
+      if (interval !== null) {
+        clearInterval(interval);
+        interval = null;
+      }
+    };
+    const onVisibilityChange = () => {
+      if (document.hidden) {
+        stopPolling();
+      } else {
+        loadIncidents();
+        startPolling();
+      }
+    };
+
+    if (!document.hidden) startPolling();
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      stopPolling();
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
   }, [user?.id]);
 
   const selectedIncident = incidents.find(i => i.id === selectedIncidentId) || (incidents.length > 0 ? incidents[0] : null);
@@ -148,6 +182,19 @@ export const App: React.FC = () => {
             Alert Outbox
           </button>
 
+          {isDispatcher && (
+            <button
+              className={`nav-tab-btn ${activeTab === 'reporters' ? 'active' : ''}`}
+              onClick={() => setActiveTab('reporters')}
+            >
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                <rect x="5" y="2" width="14" height="20" rx="2"/>
+                <line x1="12" y1="18" x2="12.01" y2="18"/>
+              </svg>
+              App Users
+            </button>
+          )}
+
           {isAdmin && (
             <>
               <button
@@ -178,6 +225,13 @@ export const App: React.FC = () => {
       </div>
 
       <main className="dashboard-main">
+        {syncError && (
+          <div className="sync-error-banner" role="alert">
+            <strong>Queue not updating:</strong> {syncError}
+            {lastSyncedAt && <> Showing data from {lastSyncedAt.toLocaleTimeString()}.</>}
+            <button className="btn btn-secondary" onClick={loadIncidents}>Retry now</button>
+          </div>
+        )}
         {/* Global Key Metrics Overview */}
         <MetricsBar incidents={incidents} />
 
@@ -196,6 +250,8 @@ export const App: React.FC = () => {
               onSeverityFilterChange={setSeverityFilter}
               verificationFilter={verificationFilter}
               onVerificationFilterChange={setVerificationFilter}
+              sourceFilter={sourceFilter}
+              onSourceFilterChange={setSourceFilter}
             />
 
             {selectedIncident ? (
@@ -226,6 +282,7 @@ export const App: React.FC = () => {
         )}
 
         {activeTab === 'notifications' && <OutboxView />}
+        {activeTab === 'reporters' && <ReportersView />}
 
         {activeTab === 'staff' && <StaffManagement />}
 

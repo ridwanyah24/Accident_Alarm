@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -36,9 +37,12 @@ import com.accidentalarm.app.ui.theme.*
 @Composable
 fun HomeScreen(
     onNavigateToReport: () -> Unit,
-    onNavigateToHistory: () -> Unit
+    onNavigateToHistory: () -> Unit,
+    onNavigateToAuth: () -> Unit,
+    onNavigateToAccount: () -> Unit
 ) {
     val context = LocalContext.current
+    val signedIn = remember { com.accidentalarm.app.data.local.SessionStorage(context).isSignedIn }
     val scrollState = rememberScrollState()
     var publicConfig by remember { mutableStateOf<PublicEmergencyConfig?>(null) }
 
@@ -166,6 +170,11 @@ fun HomeScreen(
 
         Spacer(modifier = Modifier.height(16.dp))
 
+        // Automatic crash detection
+        DrivingModeCard(onNavigateToAuth = onNavigateToAuth, onNavigateToAccount = onNavigateToAccount)
+
+        Spacer(modifier = Modifier.height(16.dp))
+
         // View Past Reports Button
         OutlinedButton(
             onClick = onNavigateToHistory,
@@ -181,7 +190,15 @@ fun HomeScreen(
             )
         }
 
-        Spacer(modifier = Modifier.height(32.dp))
+        Spacer(modifier = Modifier.height(12.dp))
+
+        TextButton(onClick = if (signedIn) onNavigateToAccount else onNavigateToAuth) {
+            Icon(Icons.Default.Person, contentDescription = null)
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(if (signedIn) "Profile & emergency contacts" else "Sign in / Create account")
+        }
+
+        Spacer(modifier = Modifier.height(20.dp))
 
         // Safety Instructions Footer
         Text(

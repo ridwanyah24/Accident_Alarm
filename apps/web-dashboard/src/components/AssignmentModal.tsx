@@ -23,10 +23,9 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
   useEffect(() => {
     if (isOpen) {
       api.getAgencies().then(data => {
-        setAgencies(data);
-        if (data.length > 0) {
-          setSelectedAgencyId(data[0].id);
-        }
+        const active = data.filter(a => a.isActive);
+        setAgencies(active);
+        setSelectedAgencyId(active.length > 0 ? active[0].id : '');
       }).catch(err => console.error('Failed to load agencies:', err));
     }
   }, [isOpen]);
@@ -74,6 +73,11 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
                   </option>
                 ))}
               </select>
+              {agencies.length === 0 && (
+                <p className="form-hint">
+                  No active response agencies are registered. An administrator must add one under Staff &amp; Agencies before dispatching.
+                </p>
+              )}
             </div>
 
             <div className="form-group">
@@ -92,7 +96,7 @@ export const AssignmentModal: React.FC<AssignmentModalProps> = ({
             <button type="button" className="btn btn-secondary" onClick={onClose} disabled={isSubmitting}>
               Cancel
             </button>
-            <button type="submit" className="btn btn-primary" disabled={isSubmitting}>
+            <button type="submit" className="btn btn-primary" disabled={isSubmitting || !selectedAgencyId}>
               {isSubmitting ? 'Dispatching...' : 'Confirm Dispatch'}
             </button>
           </div>

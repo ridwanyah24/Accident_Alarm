@@ -5,10 +5,23 @@ import {
   DeliveryStatus,
   CreateAssignmentRequest,
   UpdateAssignmentRequest,
-  IncidentAssignmentDto
+  IncidentAssignmentDto,
+  UserRole,
+  AccountStatus
 } from '@accident-alarm/api-contracts';
 import { getDbStore } from '../db';
-import { NotFoundError, ValidationError } from '../common/errors';
+import { AssignmentRecord } from '../db/store.interface';
+import { NotFoundError, ValidationError, ForbiddenError } from '../common/errors';
+import { Actor, isCoordinator } from '../auth/access';
+
+/** Assignment statuses a responder may set on their own assignment: accept (ACTIVE) or finish. */
+const RESPONDER_SETTABLE_ASSIGNMENT_STATUSES: AssignmentStatus[] = [AssignmentStatus.ACTIVE, AssignmentStatus.COMPLETED];
+
+/** A responder may act on an assignment made to them, or to their unit with no named responder. */
+function responderOwnsAssignment(actor: Actor, assignment: AssignmentRecord): boolean {
+  if (assignment.assignedToUserId) return assignment.assignedToUserId === actor.id;
+  return actor.agencyId !== null && assignment.agencyId === actor.agencyId;
+}
 
 export class AssignmentsService {
   async assignIncident(
@@ -26,12 +39,22 @@ export class AssignmentsService {
     if (!agency) {
       throw new ValidationError('The specified response agency does not exist.');
     }
+    if (!agency.isActive) {
+      throw new ValidationError('The specified response agency is inactive and cannot receive assignments.');
+    }
 
     let assignedUser = null;
     if (data.assignedToUserId) {
       assignedUser = await store.findUserById(data.assignedToUserId);
       if (!assignedUser) {
         throw new ValidationError('The specified responder does not exist.');
+      }
+      if (
+        assignedUser.role !== UserRole.RESPONDER ||
+        assignedUser.accountStatus !== AccountStatus.ACTIVE ||
+        assignedUser.agencyId !== data.agencyId
+      ) {
+        throw new ValidationError('The specified user must be an active responder belonging to the selected agency.');
       }
     }
 
@@ -103,12 +126,25 @@ export class AssignmentsService {
   async updateAssignment(
     assignmentId: string,
     data: UpdateAssignmentRequest,
-    actorUserId: string
+    actor: Actor
   ): Promise<IncidentAssignmentDto> {
     const store = getDbStore();
+    const actorUserId = actor.id;
     const assignment = await store.findAssignmentById(assignmentId);
-    if (!assignment) {
+    if (!assignment || (!isCoordinator(actor.role) && !responderOwnsAssignment(actor, assignment))) {
+      // 404 rather than 403 so responders cannot probe other units' assignments
       throw new NotFoundError('Assignment record not found.');
+    }
+
+    if (!isCoordinator(actor.role)) {
+      if (assignment.status !== AssignmentStatus.ACTIVE) {
+        throw new ForbiddenError(`This assignment is ${assignment.status} and can only be changed by a dispatcher.`);
+      }
+      if (!RESPONDER_SETTABLE_ASSIGNMENT_STATUSES.includes(data.status)) {
+        throw new ForbiddenError(
+          `Responders may only set: [${RESPONDER_SETTABLE_ASSIGNMENT_STATUSES.join(', ')}]. '${data.status}' requires a dispatcher.`
+        );
+      }
     }
 
     const updates: Partial<typeof assignment> = {

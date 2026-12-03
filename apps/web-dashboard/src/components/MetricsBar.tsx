@@ -6,9 +6,16 @@ interface MetricsBarProps {
 }
 
 export const MetricsBar: React.FC<MetricsBarProps> = ({ incidents }) => {
-  const activeCount = incidents.filter(i => ![ApiContracts.IncidentStatus.RESOLVED, ApiContracts.IncidentStatus.CLOSED, ApiContracts.IncidentStatus.CANCELLED].includes(i.status)).length;
-  const criticalCount = incidents.filter(i => i.reporterSeverity === ApiContracts.ReporterSeverity.CRITICAL || i.operationalPriority === 'CRITICAL').length;
-  const unverifiedCount = incidents.filter(i => i.verificationState === ApiContracts.VerificationState.PENDING || i.verificationState === ApiContracts.VerificationState.UNVERIFIED).length;
+  const isFalseAlarm = (i: ApiContracts.IncidentStaffDetailResponse) => i.status === ApiContracts.IncidentStatus.FALSE_ALARM;
+  const activeCount = incidents.filter(i => !ApiContracts.INACTIVE_STATUSES.includes(i.status)).length;
+  const criticalCount = incidents.filter(i => !isFalseAlarm(i) && (i.reporterSeverity === ApiContracts.ReporterSeverity.CRITICAL || i.operationalPriority === 'CRITICAL')).length;
+  const unverifiedCount = incidents.filter(i => !isFalseAlarm(i) && (i.verificationState === ApiContracts.VerificationState.PENDING || i.verificationState === ApiContracts.VerificationState.UNVERIFIED)).length;
+  const dayAgo = Date.now() - 24 * 60 * 60 * 1000;
+  const autoDetected24h = incidents.filter(
+    i => i.reportSource === ApiContracts.ReportSource.AUTO_DETECTED && !isFalseAlarm(i) && new Date(i.receivedAt).getTime() >= dayAgo
+  ).length;
+  const falseAlarmCount = incidents.filter(isFalseAlarm).length;
+  const autoTotal = incidents.filter(i => i.reportSource === ApiContracts.ReportSource.AUTO_DETECTED).length;
   const dispatchedCount = incidents.filter(i => [ApiContracts.IncidentStatus.ASSIGNED, ApiContracts.IncidentStatus.EN_ROUTE, ApiContracts.IncidentStatus.ON_SCENE].includes(i.status)).length;
 
   return (
@@ -63,6 +70,33 @@ export const MetricsBar: React.FC<MetricsBarProps> = ({ incidents }) => {
         </div>
         <div className="metric-value" style={{ color: '#10b981' }}>{dispatchedCount}</div>
         <div className="metric-sub">Responders en route or on scene</div>
+      </div>
+
+      <div className="glass-panel metric-card">
+        <div className="metric-header">
+          <span>Auto-detected (24 h)</span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fb923c" strokeWidth="2">
+            <rect x="5" y="2" width="14" height="20" rx="2"/>
+            <path d="M9 7l3 3 3-3"/>
+          </svg>
+        </div>
+        <div className="metric-value" style={{ color: '#fb923c' }}>{autoDetected24h}</div>
+        <div className="metric-sub">Crashes reported by phone sensors</div>
+      </div>
+
+      <div className="glass-panel metric-card">
+        <div className="metric-header">
+          <span>False Alarms</span>
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#a3a3a3" strokeWidth="2">
+            <circle cx="12" cy="12" r="10"/>
+            <line x1="15" y1="9" x2="9" y2="15"/>
+            <line x1="9" y1="9" x2="15" y2="15"/>
+          </svg>
+        </div>
+        <div className="metric-value" style={{ color: '#d4d4d4' }}>{falseAlarmCount}</div>
+        <div className="metric-sub">
+          {autoTotal > 0 ? `${Math.round((falseAlarmCount / autoTotal) * 100)}% of sensor alerts cancelled by users` : 'Cancelled during the countdown'}
+        </div>
       </div>
     </div>
   );

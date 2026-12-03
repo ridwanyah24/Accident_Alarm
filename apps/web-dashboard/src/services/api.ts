@@ -16,8 +16,22 @@ function resolveApiBase(): string {
 
 const API_BASE = resolveApiBase();
 
+/** Error carrying the HTTP status so callers can tell auth failures from outages. */
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = 'ApiError';
+  }
+}
+
 class ApiClient {
   private token: string | null = null;
+  private unauthorizedHandler: (() => void) | null = null;
+
+  /** Called when a signed-in request is rejected with 401 (revoked, expired or suspended). */
+  onUnauthorized(handler: (() => void) | null) {
+    this.unauthorizedHandler = handler;
+  }
 
   setToken(token: string | null) {
     this.token = token;
@@ -58,7 +72,11 @@ class ApiClient {
       } catch {
         errBody = { error: { message: response.statusText } };
       }
-      throw new Error(errBody.error?.message || `HTTP error ${response.status}`);
+      if (response.status === 401 && headers['Authorization'] && this.unauthorizedHandler) {
+        this.setToken(null);
+        this.unauthorizedHandler();
+      }
+      throw new ApiError(errBody.error?.message || `HTTP error ${response.status}`, response.status);
     }
 
     return response.json();
@@ -78,7 +96,20 @@ class ApiClient {
     return res.data;
   }
 
-  logout() {
+  /** Revokes the session on the server (best effort), then forgets the local token. */
+  async logout(): Promise<void> {
+    if (this.getToken()) {
+      try {
+        await this.request('/auth/logout', { method: 'POST' });
+      } catch (err) {
+        console.warn('Server-side logout failed; clearing local session anyway:', err);
+      }
+    }
+    this.setToken(null);
+  }
+
+  /** Drops the local token without contacting the server (session already invalid). */
+  clearSession() {
     this.setToken(null);
   }
 
@@ -156,6 +187,22 @@ class ApiClient {
     return res.data;
   }
 
+  async createAgency(data: ApiContracts.CreateAgencyRequest): Promise<ApiContracts.AgencyDto> {
+    const res = await this.request<ApiContracts.ApiResponse<ApiContracts.AgencyDto>>('/admin/agencies', {
+      method: 'POST',
+      body: JSON.stringify(data)
+    });
+    return res.data;
+  }
+
+  async updateAgency(id: string, data: ApiContracts.UpdateAgencyRequest): Promise<ApiContracts.AgencyDto> {
+    const res = await this.request<ApiContracts.ApiResponse<ApiContracts.AgencyDto>>(`/admin/agencies/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(data)
+    });
+    return res.data;
+  }
+
   async getStaffUsers(): Promise<ApiContracts.UserProfile[]> {
     const res = await this.request<ApiContracts.ApiResponse<ApiContracts.UserProfile[]>>('/admin/users');
     return res.data;
@@ -179,6 +226,11 @@ class ApiClient {
 
   async getAuditLogs(): Promise<ApiContracts.AuditLogDto[]> {
     const res = await this.request<ApiContracts.ApiResponse<ApiContracts.AuditLogDto[]>>('/admin/audit-logs');
+    return res.data;
+  }
+
+  async getReporters(): Promise<ApiContracts.ReporterSummaryDto[]> {
+    const res = await this.request<ApiContracts.ApiResponse<ApiContracts.ReporterSummaryDto[]>>('/staff/reporters');
     return res.data;
   }
 

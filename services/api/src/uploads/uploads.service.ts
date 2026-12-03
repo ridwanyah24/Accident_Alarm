@@ -6,6 +6,7 @@ import { config } from '../config';
 import { getDbStore } from '../db';
 import { NotFoundError, ValidationError, ForbiddenError } from '../common/errors';
 import { authService } from '../auth/auth.service';
+import { Actor, canAccessIncident } from '../auth/access';
 
 export class UploadsService {
   private ensureUploadDir(): string {
@@ -25,18 +26,18 @@ export class UploadsService {
       originalname: string;
     },
     guestToken?: string | null,
-    uploaderUserId?: string | null,
-    userRole?: UserRole
+    actor?: Actor | null
   ): Promise<IncidentMediaDto> {
+    const uploaderUserId = actor ? actor.id : null;
     const store = getDbStore();
     const incident = await store.findIncidentById(incidentId);
     if (!incident) {
       throw new NotFoundError('Incident not found.');
     }
 
-    // Access check: Owner, valid guest token, or staff
-    const isStaff = userRole && [UserRole.RESPONDER, UserRole.DISPATCHER, UserRole.ADMIN].includes(userRole);
-    const isOwner = uploaderUserId && incident.createdByUserId === uploaderUserId;
+    // Access check: owner, valid guest token, dispatcher/admin, or a responder assigned to it
+    const isStaff = Boolean(actor && actor.role !== UserRole.REPORTER && await canAccessIncident(actor, incidentId));
+    const isOwner = Boolean(uploaderUserId && incident.createdByUserId === uploaderUserId);
     let isGuestValid = false;
     if (guestToken && incident.guestAccessTokenHash) {
       if (authService.hashGuestToken(guestToken) === incident.guestAccessTokenHash) {
