@@ -31,8 +31,8 @@ android {
         applicationId = "com.accidentalarm.app"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
@@ -119,6 +119,7 @@ tasks.matching { it.name == "preReleaseBuild" }.configureEach {
 
 tasks.register("copyApkToDist") {
     description = "Copies the built APKs to dist/ directory as installable APKs"
+    mustRunAfter("assembleRelease", "assembleDebug")
     val releaseApk = layout.buildDirectory.file("outputs/apk/release/app-release.apk")
     val debugApk = layout.buildDirectory.file("outputs/apk/debug/app-debug.apk")
     val distDir = rootProject.layout.projectDirectory.dir("dist")
